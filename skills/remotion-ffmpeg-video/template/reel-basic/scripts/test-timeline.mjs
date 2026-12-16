@@ -119,3 +119,16 @@ test('caption pages keep number phrases whole', () => {
   assert.equal(breaksMidPhrase({words: [{text: 'Price'}, {text: '22'}]}, true, {text: 'square'}), true);
   assert.equal(breaksMidPhrase({words: [{text: 'my'}, {text: 'below'}]}, true, {text: 'numbers'}), true);
 });
+
+test('a short hook sits on one line', () => {
+  assert.equal(layoutBlock('Famous *Phase 5*', TEXT_BOXES.hook).lines.length, 1);
+  assert.ok(layoutBlock('Sofa covers stitched to your size in Kharar', TEXT_BOXES.hook).lines.length > 1);
+});
+
+test('Punjabi postpositions and unit pairs stay with their phrase', () => {
+  const pages = (line, s = 4) => captionPages(wordTimings({seconds: s, line}, null), s).map((p) => p.words.map((w) => w.text).join(' '));
+  assert.ok(pages('*22 square yards* de bahut achha booth aaya, *sale* te lehi.', 4.3).every((p) => !p.endsWith('square')));
+  assert.ok(pages('*8* by *24* de dimension de naal,', 3.9).every((p) => !/^(de|naal)\b/.test(p)));
+  assert.equal(breaksMidPhrase({words: [{text: 'busy'}, {text: 'market'}]}, false, null).toString(), 'false');
+  assert.equal(breaksMidPhrase({words: [{text: 'de'}, {text: 'vich.'}]}, false, null), true);
+});

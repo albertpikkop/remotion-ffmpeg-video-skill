@@ -17,6 +17,7 @@ const clips = readJson(join(root, 'public/clips/clips.json'));
 
 const results = [];
 const check = (ok, rule, detail) => results.push({ok, rule, detail});
+const notes = [];
 
 const shots = reel.shots || [];
 const {totalFrames, ctaStart} = buildTimeline(reel);
@@ -49,14 +50,19 @@ shots.forEach((s, i) => {
   check(keys >= 1 && keys <= 2, `Shot ${i + 1} has 1 or 2 key words in *stars*`, `${keys} marked`);
   const perSecond = words.length / s.seconds;
   check(perSecond <= 4, `Shot ${i + 1} captions readable (at most 4 words a second)`, `${perSecond.toFixed(1)} a second`);
+  // A rough comparison only (a fuzzy match of at least half the words), to catch an English
+  // translation or a line from another shot. It proves nothing about spelling: the owner reads
+  // every line before the render.
   const heard = heardInShot(s, transcripts[s.clip], 0.3);
   if (heard.length) {
     const share = heardShare(s.line, heard);
     const ok = share >= 0.5 || s.said === true;
-    check(ok, `Shot ${i + 1} line is what was said`, share >= 0.5
-      ? `${Math.round(share * 100)}% of its words heard`
+    check(ok, `Shot ${i + 1} line roughly matches the speech`, share >= 0.5
+      ? `about ${Math.round(share * 100)}% of its words heard; the owner still reads it`
       : s.said === true ? `${Math.round(share * 100)}% heard; the owner confirmed it ("said": true)`
       : `only ${Math.round(share * 100)}% of its words were heard. Heard: "${heard.join(' ')}". Write the words as said, in Roman letters, not a translation. If the owner confirms the line is right, add "said": true to this shot`);
+  } else if (words.length) {
+    notes.push(`Shot ${i + 1}: no speech heard in this part of ${s.clip}, so its line was not compared. The owner must read it.`);
   }
   if (i > 0 && words.length) {
     const t = timed[i];
@@ -132,5 +138,6 @@ if (clips) {
 
 const bad = results.filter((r) => !r.ok);
 for (const r of results) console.log(`${r.ok ? 'PASS' : 'FAIL'}  ${r.rule}  (${r.detail})`);
+for (const n of notes) console.log(`NOTE  ${n}`);
 console.log(bad.length ? `\n${bad.length} rule(s) failed. Fix reel.json, then run the check again.` : `\nAll ${results.length} checks pass. Length ${total.toFixed(2)} s.`);
 process.exit(bad.length ? 1 : 0);

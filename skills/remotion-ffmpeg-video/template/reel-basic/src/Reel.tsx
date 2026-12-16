@@ -2,7 +2,7 @@ import React from 'react';
 import {AbsoluteFill, Easing, interpolate, Sequence, spring, staticFile, useCurrentFrame, useVideoConfig} from 'remotion';
 import {Video} from '@remotion/media';
 import {FONT} from './font';
-import {LAYOUT, TEXT_BOXES, buildTimeline, captionPages, factAt, fitFont, parseLine, punchTimes, wordTimings} from './timeline.mjs';
+import {LAYOUT, TEXT_BOXES, buildTimeline, captionPages, factAt, fontFor, parseLine, punchTimes, wordTimings} from './timeline.mjs';
 import {BALANCE, Words} from './Words';
 import type {ReelProps, Shot, Word} from './types';
 
@@ -51,7 +51,7 @@ const Hook: React.FC<{line: string; accent: string}> = ({line, accent}) => {
         style={{
           fontFamily: FONT,
           fontWeight: 800,
-          fontSize: fitFont(parseLine(line), TEXT_BOXES.hook.px, TEXT_BOXES.hook.width, TEXT_BOXES.hook.lines),
+          fontSize: fontFor(parseLine(line), TEXT_BOXES.hook),
           lineHeight: 1.08,
           ...BALANCE,
           textAlign: 'center',
@@ -83,7 +83,7 @@ const Captions: React.FC<{words: Word[]; seconds: number; accent: string}> = ({w
         style={{
           fontFamily: FONT,
           fontWeight: 800,
-          fontSize: fitFont(page.words, TEXT_BOXES.caption.px, TEXT_BOXES.caption.width, TEXT_BOXES.caption.lines),
+          fontSize: fontFor(page.words, TEXT_BOXES.caption),
           ...BALANCE,
           lineHeight: 1.1,
           textAlign: 'center',
@@ -109,7 +109,7 @@ const FactCard: React.FC<{text: string; index: number}> = ({text, index}) => {
         style={{
           fontFamily: FONT,
           fontWeight: 800,
-          fontSize: fitFont(parseLine(text), TEXT_BOXES.fact.px, TEXT_BOXES.fact.width, TEXT_BOXES.fact.lines),
+          fontSize: fontFor(parseLine(text), TEXT_BOXES.fact),
           ...BALANCE,
           lineHeight: 1.1,
           color: '#1A1A1A',
@@ -138,11 +138,11 @@ const EndCard: React.FC<{text: string; sub?: string; accent: string}> = ({text, 
   return (
     <AbsoluteFill style={{backgroundColor: '#111111'}}>
       <AbsoluteFill style={{justifyContent: 'center', alignItems: 'center', paddingLeft: SAFE.left, paddingRight: SAFE.right - 40, paddingBottom: 260}}>
-        <div style={{fontFamily: FONT, fontWeight: 800, fontSize: fitFont(parseLine(text), TEXT_BOXES.cta.px, TEXT_BOXES.cta.width, TEXT_BOXES.cta.lines), lineHeight: 1.05, textAlign: 'center', color: 'white', ...BALANCE, transform: `scale(${interpolate(p, [0, 1], [0.6, 1])})`}}>
+        <div style={{fontFamily: FONT, fontWeight: 800, fontSize: fontFor(parseLine(text), TEXT_BOXES.cta), lineHeight: 1.05, textAlign: 'center', color: 'white', ...BALANCE, transform: `scale(${interpolate(p, [0, 1], [0.6, 1])})`}}>
           <Words words={parseLine(text)} accent={accent} />
         </div>
         {sub ? (
-          <div style={{marginTop: 40, fontFamily: FONT, fontWeight: 800, fontSize: fitFont(parseLine(sub), TEXT_BOXES.sub.px, TEXT_BOXES.sub.width, TEXT_BOXES.sub.lines, 40), maxWidth: TEXT_BOXES.sub.width + 60, textAlign: 'center', lineHeight: 1.15, ...BALANCE, color: '#1A1A1A', backgroundColor: accent, padding: '16px 30px', borderRadius: 18, opacity: interpolate(frame, [6, 14], [0, 1], {extrapolateLeft: 'clamp', extrapolateRight: 'clamp', easing: Easing.out(Easing.quad)})}}>
+          <div style={{marginTop: 40, fontFamily: FONT, fontWeight: 800, fontSize: fontFor(parseLine(sub), TEXT_BOXES.sub), maxWidth: TEXT_BOXES.sub.width + 60, textAlign: 'center', lineHeight: 1.15, ...BALANCE, color: '#1A1A1A', backgroundColor: accent, padding: '16px 30px', borderRadius: 18, opacity: interpolate(frame, [6, 14], [0, 1], {extrapolateLeft: 'clamp', extrapolateRight: 'clamp', easing: Easing.out(Easing.quad)})}}>
             {sub}
           </div>
         ) : null}

@@ -114,10 +114,15 @@ export const WEAK_WORDS = new Set(('a an the and or but so to of in on at for fr
   + 'is are was were be will can do does we you i it they he she '
   + 'free new fresh special daily weekly monthly extra full first same busy below above rs inr '
   + 'aur ya ki har apna apni apne aapka aapki aapke hamara hamari hamare mera meri mere tera teri tere '
-  + 'sirf kuch bahut koi kya jo jab agar yeh ye woh wo').split(' '));
+  + 'sirf kuch bahut koi kya jo jab agar yeh ye woh wo '
+  + 'achha accha acha achcha achhi acchi achi achchi vadiya badhiya sasta sasti naya nayi rare').split(' '));
 // Words a caption page should not start with: in Hindi they close the phrase before them
 // ("rupaye se", "Sunday ko", "sample ke liye", "phone se hi").
-export const TAIL_WORDS = new Set('ka ki ke ko se mein par pe tak ne liye wala wali wale waala waali waale hi bhi'.split(' '));
+// Punjabi does the same with da, di, de, nu, ton, vich, naal ("24 de dimension", "market de vich"),
+// and a light verb belongs to the word before it ("start karna", "stitch karte hain").
+export const TAIL_WORDS = new Set(('ka ki ke ko se mein par pe tak ne liye wala wali wale waala waali waale hi bhi '
+  + 'da di de nu nun ton vich naal '
+  + 'karna karne karni karo karte karta karti').split(' '));
 const bare = (t) => t.toLowerCase().replace(/[^\p{L}\p{M}\p{N}']/gu, '');
 const endsPhrase = (t) => /[.,!?;:\u0964]["')]*$/.test(t);
 export const MAX_PAGE_WORDS = 4;
@@ -137,6 +142,7 @@ function cutsNumber(last, next) {
   const a = bare(last), b = bare(next);
   if (isNum(a) && (isNum(b) || UNIT_WORDS.has(b))) return true; // "22 | square yard", "8 | by 24"
   if ((a === 'by' || a === 'x' || a === 'rs' || a === 'inr') && isNum(b)) return true; // "8 by | 24"
+  if (a !== 'by' && a !== 'x' && UNIT_WORDS.has(a) && UNIT_WORDS.has(b)) return true; // "22 square | yards"
   return false;
 }
 
@@ -250,20 +256,34 @@ export function fitFont(words, base, width, maxLines, min = Math.round(base * 0.
   return min;
 }
 
+/**
+ * Font size for a block. A box with `fewest` (a share of its size) takes the fewest lines it
+ * can at no less than that share: a short hook sits on one line rather than wrapping a word.
+ */
+export function fontFor(words, box) {
+  if (box.fewest) {
+    for (let n = 1; n < box.lines; n++) {
+      const px = fitFont(words, box.px, box.width, n, Math.round(box.px * box.fewest));
+      if (wrapLines(words, px, box.width).length <= n) return px;
+    }
+  }
+  return fitFont(words, box.px, box.width, box.lines, box.min);
+}
+
 /** Text blocks and the place each has, for the check and the components. */
 export const TEXT_BOXES = {
-  hook: {px: 104, width: 830, lines: 3},
-  caption: {px: 84, width: 860, lines: 2},
+  hook: {px: 104, width: 830, lines: 3, fewest: 0.8},
+  caption: {px: 84, width: 860, lines: 2, fewest: 0.75},
   fact: {px: 66, width: 684, lines: 2},
-  cta: {px: 112, width: 860, lines: 3},
-  sub: {px: 58, width: 800, lines: 1},
-  cover: {px: 132, width: 900, lines: 3},
+  cta: {px: 112, width: 860, lines: 3, fewest: 0.7},
+  sub: {px: 58, width: 800, lines: 1, min: 40},
+  cover: {px: 132, width: 900, lines: 3, fewest: 0.8},
 };
 
 /** Lines of one block, at the size the renderer uses, with any lone short token named. */
 export function layoutBlock(text, box) {
   const words = parseLine(text);
-  const px = fitFont(words, box.px, box.width, box.lines);
+  const px = fontFor(words, box);
   const lines = wrapLines(words, px, box.width);
   const lone = words.length > 1 ? lines.filter((l) => l.length === 1 && isShort(l[0].text)).map((l) => l[0].text) : [];
   return {px, lines: lines.map((l) => l.map((w) => w.text).join(' ')), lone, fits: lines.length <= box.lines};

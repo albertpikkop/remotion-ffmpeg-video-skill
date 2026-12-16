@@ -139,13 +139,16 @@ about the brief that nobody gave is an Assumption, written down, not a stop.
 
 For a vertical reel under 30 seconds from the person's own phone clips (the Basic course,
 class 2), do not write a composition from scratch. Copy `template/reel-basic` (next to this
-file) into their `reel` folder, without `node_modules`, `out`, `raw` or `whisper`, and follow
-its `README.md`: prepare the clips with `scripts/prep_clips.py`, make word timings with
-`scripts/transcribe.mjs` (Hinglish in Roman letters by default; `--english` for English-only
-speakers), run `npm run lines` and correct every `line` to the words as said, in Roman letters,
-never translated, fill `reel.json` with true facts, run
-`npm run check` until every line is `PASS`, then `npm run render` (it ends with a size and
-format check: under 15 MB, faststart) and `npm run cover`. Never leave `"guide": true` on. Edit
+file) into their `reel` folder, without `node_modules`, `out`, `raw`, `smoke-test` or `whisper`, and follow
+its `README.md`: `npm install` and `npm run setup` once (installs only), `npm run smoke` for the
+render test (it works in its own `smoke-test` folder and never touches `raw`), then prepare the
+clips with `npm run prep`, make word timings with `npm run transcribe` (Hinglish in Roman letters
+by default; `--english` for English-only speakers), run `npm run lines` and correct every `line`
+to the words as said, in Roman letters, never translated, fill `reel.json` with true facts, run
+`npm run check` until every line is `PASS`, then `npm run render` (check, render to a new name,
+size and format check: under 15 MB, faststart; only a passing reel replaces `out/reel.mp4`, and the
+old one is kept with its date) and `npm run cover`. Never delete or overwrite the person's
+`raw` clips or earlier renders. Never leave `"guide": true` on. Edit
 `reel.json`, not the code, unless they ask for a change the template cannot make. Show them
 every caption line to correct before the render.
 

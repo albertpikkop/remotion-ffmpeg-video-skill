@@ -11,13 +11,14 @@ code in class.
 | Class 2 rule | What the template does |
 |---|---|
 | Opening line and picture by 1.5 s | Shot 1's line is on screen, full size, from the first frame. The check fails if speaking starts after 0.4 s and tells you the `from` to set. |
-| Every word on screen, key words in colour | Word-timed captions, up to 4 words and 20 letters a page, broken at phrase ends: never across a comma, not after "a", "for", "every", "har", "apni", "hamari", and no page starting with "se", "ko", "ke liye" and the like. Pages never split a number from its word ("below numbers", "8 by 24"). On every text block, numbers and short words stay with their neighbour, lines wrap evenly, and text shrinks to fit; the check fails a line holding only a short word. Words in `*stars*` are yellow. The check fails a line that cannot be broken well and asks for a comma or a rewording. |
+| Every word on screen, key words in colour | Word-timed captions, up to 4 words and 20 letters a page, broken at phrase ends: never across a comma, not after "a", "for", "every", "har", "apni", "hamari", and no page starting with "se", "ko", "ke liye" and the like. Pages never split a number from its word ("below numbers", "8 by 24"). On every text block, numbers and short words stay with their neighbour, lines wrap evenly, and text shrinks to fit; the check fails a line holding only a short word. A short hook, caption page, end card or cover sits on as few lines as it can (shrinking at most to 75 to 80%). Punjabi linking words ("de", "vich", "naal") and light verbs ("karna") stay with the word before them, "square yards" stays whole, and an adjective such as "achha" goes with its noun. Words in `*stars*` are yellow. The check fails a line that cannot be broken well and asks for a comma or a rewording. |
 | One or two fact cards | `facts` on a shot become yellow sticky notes that pop on. |
 | A change every 2 to 3 s | A cut, or a punch-in at least every 2.4 s inside a shot. The check measures it. |
 | Ends with what to do | A 2.5 s end card after the last shot: the `cta` text large on a solid background, a yellow line under it. Nothing else is on screen then. |
 | Cover | `npm run cover` makes a JPG from one clip frame and 3 to 6 words. |
 | Text never overlaps | The check places every text layer (hook, captions, fact cards, end card) in time and on the frame, and fails any two that meet. |
-| Small enough to post from a phone | H.264 at CRF 21 capped at 4 Mbit/s, AAC 128k, faststart. `npm run render` ends with `verify-render.mjs`: under 15 MB, 1080 by 1920, 30 fps, under 30 s, index at the front. |
+| Small enough to post from a phone | H.264 at CRF 21 capped at 4 Mbit/s, AAC 128k, faststart. `npm run render` runs the check first, then renders to `out/reel.new.mp4` and checks it with `verify-render.mjs`: under 15 MB, 1080 by 1920, 30 fps, under 30 s, index at the front. |
+| The last good reel is never lost | Only a new reel that passed becomes `out/reel.mp4`; the one before is kept as `out/reel-<date>-<time>.mp4`. A failed render leaves the last good one as it was. The cover works the same way. Nothing in `out` is deleted or written over. |
 
 **Test mode.** `"guide": true` in `reel.json` puts a small cyan label on every shot (shot number,
 clip, time in the clip) for checking the order. The check fails while it is on, so it never
@@ -26,21 +27,25 @@ reaches a real render. The test clips themselves carry no words.
 ## Set up once per laptop (before class 2)
 Needs Node, FFmpeg and Python 3 (facilitator sheet, steps 2 and 6).
 
-1. Copy this folder to `my-business/reel`. Leave out `node_modules`, `out`, `raw` and `whisper` if they are there.
-2. In `my-business/reel`: `npm install`, then `npx remotion browser ensure` (downloads about 100 MB).
-3. Speech-to-text, first run: `node scripts/transcribe.mjs` downloads and builds whisper.cpp and a
-   490 MB model ("small") into `reel/whisper`. On a Mac it needs Apple's command line tools (`xcode-select --install`)
-   and `git`. Windows gets a ready-made build.
-4. Render test with no footage: `python3 scripts/make_test_clips.py` (Windows: `py -3 scripts\make_test_clips.py`),
-   then steps 2, 5 and 7 below. Write down the render minutes. Then delete the `raw` folder and
-   `public/clips/*.mp4`: never post the test clips.
+1. Copy this folder to `my-business/reel`. Leave out `node_modules`, `out`, `raw`, `smoke-test` and `whisper` if they are there.
+2. In `my-business/reel`: `npm install`, then `npm run setup`. Setup installs only; it needs no clips. It downloads
+   the render browser (about 100 MB), then builds whisper.cpp and downloads the 490 MB speech-to-text model
+   ("small") into `reel/whisper`. On a Mac it needs Apple's command line tools (`xcode-select --install`) and `git`.
+   Windows gets a ready-made build. Render, cover and stills use only the browser setup installed and never
+   download one: without it they stop and say to run `npm run setup`.
+3. Render test with no footage: `npm run smoke`. It works in a new folder of its own,
+   `smoke-test/<date>-<time>`: it makes 6 stand-in clips there, prepares them, runs the check, renders and
+   verifies the reel, and makes the cover. It never reads or writes `raw`, `public/clips`, `reel.json` or `out`.
+   Write down the render minutes it prints. The `smoke-test` folder holds only stand-in clips: never post them,
+   and delete that folder whenever you like.
 
 ## In class (the owner's AI runs these; the owner checks)
 1. Put the phone clips in `reel/raw`, named `1`, `2`, `3a`, `3b`, `4`, `5` (any video type).
-2. Prepare them: `python3 scripts/prep_clips.py raw public/clips` (Windows: `py -3 scripts\prep_clips.py raw public\clips`).
+2. Prepare them: `npm run prep` (it uses `py -3` on Windows, `python3` elsewhere).
    It makes every clip 1080 by 1920, 30 fps, upright, normal colour, removes location data, and
-   says if a clip was landscape. The originals are not changed.
-3. Captions: `node scripts/transcribe.mjs`. The default is **Hinglish**: Hindi and English words, written in
+   says if a clip was landscape. The originals are not changed. Two clips that would make the same
+   file (`3a.mov` and `3a.mp4`) stop it before anything is made: rename one.
+3. Captions: `npm run transcribe`. The default is **Hinglish**: Hindi and English words, written in
    Roman letters (`Hum har cover aapke size ka stitch karte hain`). For an owner who speaks only English,
    add `--english`. Hindi in Devanagari is not offered: the template's font cannot draw it.
 4. Fill `reel.json`: per shot the clip, `from`, `seconds`, `facts` on the fact shot, then `cta` and `cover`.
@@ -48,13 +53,17 @@ Needs Node, FFmpeg and Python 3 (facilitator sheet, steps 2 and 6).
    (an empty `line` gets it as a first draft). The owner's AI then corrects every `line`: the words exactly
    as the owner said them, in Roman letters, never translated into English; names, prices and places
    fixed; 1 or 2 `*key*` words. The owner reads each line. The line is what shows; the speech-to-text only
-   gives the timing. The check fails a line that does not match the speech (for example an English
-   translation); if the owner confirms such a line is right, add `"said": true` to that shot.
+   gives the timing. The check compares each line with what was heard only roughly (about half the words,
+   matched loosely), to catch an English translation or a line from the wrong shot; if the owner confirms
+   such a line is right, add `"said": true` to that shot. Passing it says nothing about spelling, and a shot
+   where nothing was heard is not compared at all (the check prints a NOTE): **the owner reads every line.**
    Keep a Hinglish hook to 3 or 4 words: six took 2.3 to 2.7 s to say and failed the 1.5 s rule.
 6. `npm run check`. Fix every `FAIL` it prints, then run it again.
 7. Optional: `npm run stills` writes review frames to `out/stills` in about 1.5 minutes.
-8. `npm run render` writes `out/reel.mp4` and checks it can be posted. `npm run cover` writes `out/cover.jpg`.
-9. Check the file with the skill's audit: `python3 "<skill folder>/scripts/media_audit.py" out/reel.mp4 --decode --sha256`.
+8. `npm run render` runs the check, renders, checks the file can be posted, and only then makes it
+   `out/reel.mp4` (the one before is kept with its date). `npm run cover` makes `out/cover.jpg` the same way.
+9. Check the file with the skill's audit: `python3 "<skill folder>/scripts/media_audit.py" out/reel.mp4 --decode --sha256`
+   (Windows: `py -3 "<skill folder>\scripts\media_audit.py" out\reel.mp4 --decode --sha256`).
    Then the owner plays it to the end.
 
 Every change after the render means another render: collect the changes into one message.
@@ -67,7 +76,7 @@ from a fresh copy of these files.
 | Step | Time | Memory used |
 |---|---|---|
 | `npm ci` | 11 s | 0.5 GB |
-| `npx remotion browser ensure` | 38 s | 0.1 GB |
+| Render browser download (first part of `npm run setup`) | 38 s | 0.1 GB |
 | Prepare 6 clips (`prep_clips.py`) | 22 to 39 s | 0.4 GB |
 | `npm run check`, `npm test` | under 1 s | |
 | Review stills, 11 frames | 27 s to 1 min 30 s | 0.6 GB |
@@ -81,17 +90,21 @@ Quality against a near-lossless render of the same reel (SSIM, 1.0 is identical)
 0.98 to 1.0 on ordinary shots and text, 0.73 to 0.91 on the two random-noise test patterns, which
 are the worst case for any encoder. Text stays sharp on all of them.
 
-No run was stopped for memory. The 1.3 GB is the program's own memory; the system's file
-cache filled the rest of the 2 GB, which is normal and is given back when needed.
+`npm run smoke` on 17 Dec 2026 under the same limits: 26 s for the stand-in clips, 31 s to prepare,
+1 min 37 s to check, render and verify (9.4 MB), 9 s for the cover. The run before it was stopped by the
+2 GB limit at frame 56 of 720: Chrome, the encoder and Remotion together reached 2.1 GB, counting
+Chrome's shared memory. So 2 GB is the edge for this render; an 8 GB laptop has room, and the
+concurrency advice below is the fix if a laptop runs out.
 
 An owner's laptop has not been timed and may be slower. If the render runs out of memory, change `--concurrency=2` to `--concurrency=1` in `package.json`.
 
 ## Not yet tested
 - On a Mac or a Windows laptop. Only on Linux.
-- With real owner footage or real human Hinglish speech, or iPhone HDR clips. Speech-to-text was tried on
-  3 synthetic Hinglish clips (two Piper voices, 15 sentences, 114 words): the default mode got 75% of words
+- With real human Hinglish speech at scale, or iPhone HDR clips. Speech-to-text was scored only on
+  3 synthetic Hinglish clips (two Piper voices, 15 sentences, 114 words): there the default mode got 75% of words
   spelled exactly and 88% close (karthe for karte); the old default, which translated into English, got
-  24% on the same scoring. Real speech from a phone, with shop noise, will be worse. English mode and the
+  24% on the same scoring. Those numbers hold for those synthetic clips only. One real phone clip of
+  Hinglish and Punjabi speech was tried, unscored: several words differed between settings. Real speech from a phone, with shop noise, will be worse. English mode and the
   default both wrote whisper.cpp's English sample word for word. Also tried on test tones (no words heard). The HDR fix in `prep_clips.py`
   ran only in code review, not on a real HDR file.
 - Posting the file to Instagram or Facebook.
@@ -101,15 +114,19 @@ An owner's laptop has not been timed and may be slower. If the render runs out o
 |---|---|
 | `reel.json` | The owner's reel: shots, lines, facts, call to action, cover. The only file the owner's AI edits. |
 | `src/` | The video: `Reel.tsx` (the reel), `Cover.tsx`, `timeline.mjs` (the timing rules the check uses too). |
-| `scripts/prep_clips.py` | FFmpeg clip preparation. |
+| `scripts/prep_clips.py` | FFmpeg clip preparation (`npm run prep`). |
+| `scripts/render.mjs` | `npm run render` and `npm run cover`: check, render to a new name, verify, keep the old one dated. |
+| `scripts/browser.mjs`, `scripts/keep.mjs` | The installed render browser (never a download); keeping the last good file. |
+| `scripts/smoke-test.mjs` | `npm run smoke`: the render test in its own `smoke-test` folder, with `smoke-reel.json`. |
+| `scripts/py.mjs` | Runs a Python script with `py -3` on Windows, `python3` elsewhere. |
 | `scripts/transcribe.mjs` | On-laptop speech-to-text into `public/captions/index.json` (Hinglish by default, `--english`). |
 | `scripts/heard-lines.mjs` | `npm run lines`: what was heard, next to each line in `reel.json`. |
 | `scripts/check-reel.mjs` | The five class-2 rules, checked before the render. |
 | `scripts/stills.mjs` | Review frames. |
 | `scripts/verify-render.mjs` | After the render: size, format, faststart. |
-| `scripts/test-timeline.mjs` | Unit tests for the timing, caption and overlap rules (`npm test`). |
-| `scripts/make_test_clips.py` | Stand-in clips for the render test. |
+| `scripts/test-timeline.mjs`, `scripts/test-safety.mjs` | Unit tests (`npm test`): timing, caption and overlap rules; never replacing the owner's files. |
+| `scripts/make_test_clips.py` | Stand-in clips for the render test, into an empty folder only. |
 | `public/fonts` | Inter ExtraBold, SIL Open Font License (`Inter-OFL.txt`). |
 
-Remotion has its own licence: free for individuals and small teams, paid above that
-(remotion.dev/license).
+Remotion has its own licence terms: read them at https://www.remotion.dev/docs/license before using it
+for a business.

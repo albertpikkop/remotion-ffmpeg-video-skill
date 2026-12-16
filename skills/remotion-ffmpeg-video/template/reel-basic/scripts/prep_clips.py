@@ -74,10 +74,19 @@ def main():
     src, dst = Path(sys.argv[1]), Path(sys.argv[2])
     if not src.is_dir():
         sys.exit(f"No folder {src}. Put the phone clips there first.")
-    dst.mkdir(parents=True, exist_ok=True)
     clips = sorted(p for p in src.iterdir() if p.suffix.lower() in VIDEO_EXT)
     if not clips:
         sys.exit(f"No video files in {src}.")
+    # Two inputs that make the same output ("3a.mov" and "3a.mp4", or "3A.MOV" on a Mac or
+    # Windows disk) would write one over the other: stop before anything is made.
+    by_out = {}
+    for p in clips:
+        by_out.setdefault(p.stem.lower(), []).append(p.name)
+    same = [names for names in by_out.values() if len(names) > 1]
+    if same:
+        sys.exit("Stopped, nothing prepared: " + "; ".join(" and ".join(n) + f" would both become {Path(n[0]).stem}.mp4" for n in same)
+                 + ". Rename one of each pair (for example 3a and 3b), then run this again.")
+    dst.mkdir(parents=True, exist_ok=True)
     zscale = None
     manifest = {}
     for p in clips:

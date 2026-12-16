@@ -4,4 +4,6 @@ import {Config} from '@remotion/cli/config';
 Config.setEntryPoint('src/index.ts');
 Config.setConcurrency(2);
 Config.setVideoImageFormat('jpeg');
-Config.setOverwriteOutput(true);
+// Never write over a file: render.mjs renders to a new name, checks it, then keeps the old reel
+// under a dated name.
+Config.setOverwriteOutput(false);

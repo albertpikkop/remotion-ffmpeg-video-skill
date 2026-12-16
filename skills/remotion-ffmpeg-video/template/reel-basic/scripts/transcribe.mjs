@@ -2,7 +2,10 @@
 //   node scripts/transcribe.mjs             Hinglish (the default): Hindi and English words, in Roman letters
 //   node scripts/transcribe.mjs --english   plain English speech
 //   node scripts/transcribe.mjs 3a.mp4      only the clips named; the others are kept
-// First run downloads whisper.cpp and the "small" model (about 490 MB) into ./whisper.
+//   node scripts/transcribe.mjs --install-only   (npm run setup does this) only installs whisper.cpp and the model
+// The install downloads whisper.cpp and the "small" model (about 490 MB) into ./whisper.
+// The 16 kHz sound copy whisper reads goes to the system's temp folder and is always removed,
+// so no recording is ever left inside the project.
 // Writes public/captions/index.json with each word's time per clip and prints what it heard.
 // Next step: `node scripts/heard-lines.mjs` puts what was heard next to each shot's line in
 // reel.json, for the owner's AI to correct. The corrected line is what shows on screen; the
@@ -14,7 +17,8 @@
 // gives Devanagari or Urdu script, which the template's font cannot draw. Model "small" got
 // about 4 words in 5 exactly right; "base" about half.
 import {execFileSync} from 'node:child_process';
-import {existsSync, mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync} from 'node:fs';
+import {existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync} from 'node:fs';
+import {tmpdir} from 'node:os';
 import {join, resolve} from 'node:path';
 import {downloadWhisperModel, installWhisperCpp, toCaptions, transcribe} from '@remotion/install-whisper-cpp';
 
@@ -31,30 +35,42 @@ if (process.argv.includes('--hi')) {
 const whisperPath = resolve('whisper');
 const clipsDir = resolve('public/clips');
 const outDir = resolve('public/captions');
+const INSTALL_ONLY = process.argv.includes('--install-only');
+
+const named = process.argv.slice(2).filter((a) => !a.startsWith('--'));
+const clips = INSTALL_ONLY || !existsSync(clipsDir) ? []
+  : readdirSync(clipsDir).filter((f) => f.endsWith('.mp4') && (!named.length || named.includes(f))).sort();
+if (!INSTALL_ONLY && !clips.length) {
+  console.error('No prepared clips in public/clips yet. Put the phone clips in raw, run the prep step, then this again.');
+  console.error('To install speech-to-text without clips (before class): npm run setup');
+  process.exit(1);
+}
 
 await installWhisperCpp({to: whisperPath, version: VERSION, printOutput: true});
 await downloadWhisperModel({model: MODEL, folder: whisperPath, printOutput: true});
+if (INSTALL_ONLY) {
+  console.log('Speech-to-text is installed.');
+  process.exit(0);
+}
 mkdirSync(outDir, {recursive: true});
-
-const named = process.argv.slice(2).filter((a) => !a.startsWith('--'));
-const clips = readdirSync(clipsDir).filter((f) => f.endsWith('.mp4') && (!named.length || named.includes(f))).sort();
 const indexFile = join(outDir, 'index.json');
 const all = existsSync(indexFile) ? JSON.parse(readFileSync(indexFile, 'utf8')) : {};
-if (!clips.length) {
-  console.error('No clips in public/clips. Run the prep step first.');
-  process.exit(1);
-}
 for (const clip of clips) {
-  const wav = join(outDir, `${clip}.16k.wav`);
-  // whisper.cpp reads 16 kHz mono WAV only.
-  execFileSync('ffmpeg', ['-hide_banner', '-loglevel', 'error', '-y', '-i', join(clipsDir, clip), '-ar', '16000', '-ac', '1', '-c:a', 'pcm_s16le', wav]);
+  const tmp = mkdtempSync(join(tmpdir(), 'reel-wav-'));
+  const wav = join(tmp, 'clip.16k.wav');
+  let transcription;
   const t0 = Date.now();
-  const {transcription} = await transcribe({
-    inputPath: wav, whisperPath, whisperCppVersion: VERSION, model: MODEL,
-    tokenLevelTimestamps: true, splitOnWord: true, language: 'en', printOutput: false,
-    additionalArgs: ENGLISH ? [] : ['--prompt', HINGLISH_PROMPT],
-  });
-  rmSync(wav);
+  try {
+    // whisper.cpp reads 16 kHz mono WAV only.
+    execFileSync('ffmpeg', ['-hide_banner', '-loglevel', 'error', '-y', '-i', join(clipsDir, clip), '-ar', '16000', '-ac', '1', '-c:a', 'pcm_s16le', wav]);
+    ({transcription} = await transcribe({
+      inputPath: wav, whisperPath, whisperCppVersion: VERSION, model: MODEL,
+      tokenLevelTimestamps: true, splitOnWord: true, language: 'en', printOutput: false,
+      additionalArgs: ENGLISH ? [] : ['--prompt', HINGLISH_PROMPT],
+    }));
+  } finally {
+    rmSync(tmp, {recursive: true, force: true});
+  }
   const {captions} = toCaptions({whisperCppOutput: {transcription}});
   // Whisper writes noise as tags, "[BLANK_AUDIO]" or "(upbeat music)": those are not words.
   const words = [];

@@ -1,8 +1,12 @@
 #!/usr/bin/env python3
-"""Make six stand-in phone clips in raw/ for the render test, when no real footage is at hand.
+"""Make six stand-in phone clips in a folder of their own, for the render test.
 
-    python3 scripts/make_test_clips.py         (Mac, Linux)
-    py -3 scripts\\make_test_clips.py          (Windows)
+    npm run smoke                                       (does it all in smoke-test/<date>, see smoke-test.mjs)
+    python3 scripts/make_test_clips.py <empty folder>   (Mac, Linux)
+    py -3 scripts\\make_test_clips.py <empty folder>    (Windows)
+
+It never writes into the owner's raw folder and never replaces a file: it stops if the folder
+is the project's raw folder or already holds any of the six names.
 
 They look like a phone's files on purpose: upright 1080 by 1920 at 60 fps, one clip stored
 sideways with a rotation flag (shot 2), one filmed landscape (shot 5, cropped by the prep),
@@ -28,8 +32,16 @@ SHOTS = [
 def main():
     if not shutil.which("ffmpeg"):
         sys.exit("ffmpeg is not installed.")
-    out = Path("raw")
-    out.mkdir(exist_ok=True)
+    if len(sys.argv) != 2:
+        sys.exit(__doc__)
+    out = Path(sys.argv[1])
+    project_raw = (Path(__file__).resolve().parent.parent / "raw").resolve()
+    if out.resolve() == project_raw:
+        sys.exit("Not in raw: that folder is for the owner's own clips. Use npm run smoke, or give another folder.")
+    taken = [out / f"{n}{ext}" for n, *_ in SHOTS for ext in (".mov", ".tmp.mov") if (out / f"{n}{ext}").exists()]
+    if taken:
+        sys.exit(f"Stopped: {', '.join(str(t) for t in taken)} already there. This script never replaces a file; use an empty folder.")
+    out.mkdir(parents=True, exist_ok=True)
     for name, src, label, secs, quiet in SHOTS:
         # Shot 2 is filmed upright but stored sideways plus a rotation flag, the way many
         # phones save it. The prep step must turn it back.
@@ -44,21 +56,22 @@ def main():
              if quiet else f"{voice}[a]")
         target = out / f"{name}.mov"
         tmp = out / f"{name}.tmp.mov"
-        cmd = ["ffmpeg", "-hide_banner", "-loglevel", "error", "-y", "-f", "lavfi", "-i", f"{src},format=yuv420p",
+        # -n: ffmpeg itself also refuses to replace a file.
+        cmd = ["ffmpeg", "-hide_banner", "-loglevel", "error", "-n", "-f", "lavfi", "-i", f"{src},format=yuv420p",
                "-filter_complex", f"[0:v]{vf}[v];{a}", "-map", "[v]", "-map", "[a]", "-t", str(secs),
                "-c:v", "libx264", "-preset", "ultrafast", "-crf", "26", "-c:a", "aac", "-b:a", "96k", str(tmp)]
         r = subprocess.run(cmd, capture_output=True, text=True)
         if r.returncode != 0:
             sys.exit(r.stderr)
         if rotate:
-            r = subprocess.run(["ffmpeg", "-hide_banner", "-loglevel", "error", "-y", "-display_rotation", "-90",
+            r = subprocess.run(["ffmpeg", "-hide_banner", "-loglevel", "error", "-n", "-display_rotation", "-90",
                                 "-i", str(tmp), "-c", "copy", str(target)], capture_output=True, text=True)
             if r.returncode != 0:
                 sys.exit(r.stderr)
             tmp.unlink()
         else:
-            tmp.replace(target)
-        print(f"raw/{target.name}  {secs}s  {label}")
+            tmp.rename(target)
+        print(f"{target}  {secs}s  {label}")
 
 
 if __name__ == "__main__":

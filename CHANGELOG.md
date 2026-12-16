@@ -32,6 +32,24 @@
   a line holding only a short word, and any text block that does not fit.
 - Measured on Linux, limited to 2 GB and 4 threads: 24 seconds rendered in 1 minute 53 seconds.
   Not yet tried on a Mac, on Windows, or with real owner footage.
+- After the class 2 demo on a real clip: a short hook, caption page, end card or cover takes as
+  few lines as it can (down to 75 to 80% size). Punjabi linking words (de, vich, naal) and light
+  verbs (karna) stay with the word before them, "square yards" stays whole, and an adjective such
+  as achha goes with its noun.
+- After the safety review: the owner's files are never replaced. `npm run smoke` is the render test
+  and runs in its own `smoke-test/<date>-<time>` folder; the test clip maker refuses `raw` and any
+  existing file, and the README no longer deletes `raw`. `npm run render` and `npm run cover` run
+  the check, render to a new name, verify it, and only then keep it, moving the old reel or cover
+  to a dated name; overwriting is off. Prep stops before making anything when two clips map to the
+  same output. Render, cover and stills use only the browser `npm run setup` installed and stop
+  with that command if it is missing, never downloading one mid-job. `npm run setup` installs the
+  browser and speech-to-text with no clips needed; transcription says what to do when
+  `public/clips` is missing or empty and writes its WAV to the system temp folder, always removed.
+  `npm run prep` uses `py -3` on Windows. `scripts/release.sh` packages committed files only (git
+  archive), refuses an unclean tree, and refuses a package with any WAV, clip, render or a
+  non-empty caption index; `--check` packages and checks without releasing. The caption check is
+  described as a rough comparison, prints a NOTE for a shot where nothing was heard, and the
+  owner reads every line. The licence summary is replaced by a link to Remotion's own terms.
 
 ## v0.3.0, 4 September 2026
 
