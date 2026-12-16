@@ -25,6 +25,11 @@
   speech, such as an English translation. Caption pages keep Hindi phrases together (no page ends
   on har, apni, hamari; none starts with se, ko, ke liye), up to 20 letters. Stars may hold several
   words.
+- After the real-footage preview: on-screen text never leaves a short word or number alone on a
+  line. Numbers stay with their word ("Phase 5,", "in 5 days"), short linking words go with the
+  next word, lines wrap evenly, and text shrinks to fit its box (down to 70%). The end-card line
+  fits one line. Caption pages never split a number phrase ("my below numbers"). The check fails
+  a line holding only a short word, and any text block that does not fit.
 - Measured on Linux, limited to 2 GB and 4 threads: 24 seconds rendered in 1 minute 53 seconds.
   Not yet tried on a Mac, on Windows, or with real owner footage.
 

@@ -2,7 +2,8 @@ import React from 'react';
 import {AbsoluteFill, Easing, interpolate, Sequence, spring, staticFile, useCurrentFrame, useVideoConfig} from 'remotion';
 import {Video} from '@remotion/media';
 import {FONT} from './font';
-import {LAYOUT, buildTimeline, captionPages, factAt, parseLine, punchTimes, wordTimings} from './timeline.mjs';
+import {LAYOUT, TEXT_BOXES, buildTimeline, captionPages, factAt, fitFont, parseLine, punchTimes, wordTimings} from './timeline.mjs';
+import {BALANCE, Words} from './Words';
 import type {ReelProps, Shot, Word} from './types';
 
 const YELLOW = '#FFD400';
@@ -38,19 +39,6 @@ const MovingClip: React.FC<{shot: Shot & {index: number}; frames: number}> = ({s
   );
 };
 
-const WordSpan: React.FC<{w: {text: string; key: boolean}; accent: string; active?: boolean}> = ({w, accent, active}) => (
-  <span
-    style={{
-      color: w.key ? accent : 'white',
-      display: 'inline-block',
-      margin: '0 0.2em',
-      transform: active ? 'scale(1.08)' : 'none',
-    }}
-  >
-    {w.text}
-  </span>
-);
-
 /** Shot 1: the opening line is fully on screen from the very first frame. */
 const Hook: React.FC<{line: string; accent: string}> = ({line, accent}) => {
   const frame = useCurrentFrame();
@@ -63,8 +51,9 @@ const Hook: React.FC<{line: string; accent: string}> = ({line, accent}) => {
         style={{
           fontFamily: FONT,
           fontWeight: 800,
-          fontSize: 104,
+          fontSize: fitFont(parseLine(line), TEXT_BOXES.hook.px, TEXT_BOXES.hook.width, TEXT_BOXES.hook.lines),
           lineHeight: 1.08,
+          ...BALANCE,
           textAlign: 'center',
           textShadow: shadow,
           transform: `scale(${s})`,
@@ -73,9 +62,7 @@ const Hook: React.FC<{line: string; accent: string}> = ({line, accent}) => {
           borderRadius: 28,
         }}
       >
-        {parseLine(line).map((w, i) => (
-          <WordSpan key={i} w={w} accent={accent} />
-        ))}
+        <Words words={parseLine(line)} accent={accent} />
       </div>
     </AbsoluteFill>
   );
@@ -96,16 +83,15 @@ const Captions: React.FC<{words: Word[]; seconds: number; accent: string}> = ({w
         style={{
           fontFamily: FONT,
           fontWeight: 800,
-          fontSize: 84,
+          fontSize: fitFont(page.words, TEXT_BOXES.caption.px, TEXT_BOXES.caption.width, TEXT_BOXES.caption.lines),
+          ...BALANCE,
           lineHeight: 1.1,
           textAlign: 'center',
           textShadow: shadow,
           transform: `scale(${interpolate(pop, [0, 1], [0.85, 1])})`,
         }}
       >
-        {page.words.map((w, i) => (
-          <WordSpan key={i} w={w} accent={accent} active={t >= w.start && t < w.end} />
-        ))}
+        <Words words={page.words} accent={accent} isActive={(w) => t >= (w.start ?? 0) && t < (w.end ?? 0)} />
       </div>
     </AbsoluteFill>
   );
@@ -123,7 +109,8 @@ const FactCard: React.FC<{text: string; index: number}> = ({text, index}) => {
         style={{
           fontFamily: FONT,
           fontWeight: 800,
-          fontSize: 66,
+          fontSize: fitFont(parseLine(text), TEXT_BOXES.fact.px, TEXT_BOXES.fact.width, TEXT_BOXES.fact.lines),
+          ...BALANCE,
           lineHeight: 1.1,
           color: '#1A1A1A',
           backgroundColor: STICKY,
@@ -151,13 +138,11 @@ const EndCard: React.FC<{text: string; sub?: string; accent: string}> = ({text, 
   return (
     <AbsoluteFill style={{backgroundColor: '#111111'}}>
       <AbsoluteFill style={{justifyContent: 'center', alignItems: 'center', paddingLeft: SAFE.left, paddingRight: SAFE.right - 40, paddingBottom: 260}}>
-        <div style={{fontFamily: FONT, fontWeight: 800, fontSize: 112, lineHeight: 1.05, textAlign: 'center', color: 'white', transform: `scale(${interpolate(p, [0, 1], [0.6, 1])})`}}>
-          {parseLine(text).map((w, i) => (
-            <WordSpan key={i} w={w} accent={accent} />
-          ))}
+        <div style={{fontFamily: FONT, fontWeight: 800, fontSize: fitFont(parseLine(text), TEXT_BOXES.cta.px, TEXT_BOXES.cta.width, TEXT_BOXES.cta.lines), lineHeight: 1.05, textAlign: 'center', color: 'white', ...BALANCE, transform: `scale(${interpolate(p, [0, 1], [0.6, 1])})`}}>
+          <Words words={parseLine(text)} accent={accent} />
         </div>
         {sub ? (
-          <div style={{marginTop: 40, fontFamily: FONT, fontWeight: 800, fontSize: 58, color: '#1A1A1A', backgroundColor: accent, padding: '16px 30px', borderRadius: 18, opacity: interpolate(frame, [6, 14], [0, 1], {extrapolateLeft: 'clamp', extrapolateRight: 'clamp', easing: Easing.out(Easing.quad)})}}>
+          <div style={{marginTop: 40, fontFamily: FONT, fontWeight: 800, fontSize: fitFont(parseLine(sub), TEXT_BOXES.sub.px, TEXT_BOXES.sub.width, TEXT_BOXES.sub.lines, 40), maxWidth: TEXT_BOXES.sub.width + 60, textAlign: 'center', lineHeight: 1.15, ...BALANCE, color: '#1A1A1A', backgroundColor: accent, padding: '16px 30px', borderRadius: 18, opacity: interpolate(frame, [6, 14], [0, 1], {extrapolateLeft: 'clamp', extrapolateRight: 'clamp', easing: Easing.out(Easing.quad)})}}>
             {sub}
           </div>
         ) : null}

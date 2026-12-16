@@ -1,7 +1,7 @@
 // Unit tests for the timing rules: node --test scripts/test-timeline.mjs
 import assert from 'node:assert/strict';
 import {test} from 'node:test';
-import {breaksMidPhrase, buildTimeline, captionPages, changeMoments, heardShare, overlaps, parseLine, punchTimes, sounds, textLayers, wordTimings} from '../src/timeline.mjs';
+import {TEXT_BOXES, breaksMidPhrase, buildTimeline, captionPages, changeMoments, glueWords, heardShare, layoutBlock, overlaps, parseLine, punchTimes, sounds, textLayers, wordTimings} from '../src/timeline.mjs';
 
 const reel = {
   shots: [
@@ -98,4 +98,24 @@ test('a line written as said matches the transcript; a translation does not', ()
   assert.ok(heardShare('Hum har cover aapke *size* ka *stitch* karte hain.', heard) >= 0.5);
   assert.ok(heardShare('We *stitch* every cover to your *size*.', heard) < 0.5);
   assert.equal(sounds('karthe'), sounds('karte'));
+});
+
+test('a short token never stands alone on a line', () => {
+  const g = (x) => glueWords(parseLine(x)).map((w) => w.map((y) => y.text).join(' '));
+  assert.deepEqual(g('Famous *Phase 5*,'), ['Famous', 'Phase 5,']);
+  assert.ok(g('*8* by *24* di dimension,')[0].startsWith('8 by 24'));
+  const hook = layoutBlock('Famous *Phase 5*,', TEXT_BOXES.hook);
+  assert.deepEqual(hook.lone, []);
+  assert.ok(hook.lines.every((l) => l !== '5,'));
+  const sub = layoutBlock('Phase 5 market booth for sale', TEXT_BOXES.sub);
+  assert.equal(sub.lines.length, 1);
+});
+
+test('caption pages keep number phrases whole', () => {
+  const pages = (line, s = 4) => captionPages(wordTimings({seconds: s, line}, null), s).map((p) => p.words.map((w) => w.text).join(' '));
+  assert.ok(!pages('Toh please follow my Instagram channel and do contact my below numbers for more information.', 4.8).includes('my below'));
+  assert.ok(pages('*22* square yard, bahut achha *booth* hai,')[0].startsWith('22 square'));
+  assert.ok(pages('*8* by *24* di dimension,')[0].startsWith('8 by 24'));
+  assert.equal(breaksMidPhrase({words: [{text: 'Price'}, {text: '22'}]}, true, {text: 'square'}), true);
+  assert.equal(breaksMidPhrase({words: [{text: 'my'}, {text: 'below'}]}, true, {text: 'numbers'}), true);
 });

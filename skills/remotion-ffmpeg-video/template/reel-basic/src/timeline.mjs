@@ -112,7 +112,7 @@ export function wordTimings(shot, transcript) {
 export const WEAK_WORDS = new Set(('a an the and or but so to of in on at for from with by as into onto than '
   + 'our your my his her their its this that these those every each some any no very per '
   + 'is are was were be will can do does we you i it they he she '
-  + 'free new fresh special daily weekly monthly extra full first same '
+  + 'free new fresh special daily weekly monthly extra full first same busy below above rs inr '
   + 'aur ya ki har apna apni apne aapka aapki aapke hamara hamari hamare mera meri mere tera teri tere '
   + 'sirf kuch bahut koi kya jo jab agar yeh ye woh wo').split(' '));
 // Words a caption page should not start with: in Hindi they close the phrase before them
@@ -123,8 +123,25 @@ const endsPhrase = (t) => /[.,!?;:\u0964]["')]*$/.test(t);
 export const MAX_PAGE_WORDS = 4;
 export const MAX_PAGE_CHARS = 20;
 
-/** Cost of one caption page; lower is better. */
-function pageCost(words) {
+const isNum = (t) => /\d/.test(t);
+// Words that finish a number phrase: "22 square yard", "8 by 24", "Rs 500", "2 BHK".
+const UNIT_WORDS = new Set(('by x square sq sqft yard yards yd gaj marla kanal acre feet ft foot inch meter metre km '
+  + 'kg gram litre liter rupees rupaye rupee rs lakh lac crore thousand hazaar hundred sau bhk floor percent minutes '
+  + 'min hours days din saal years numbers number').split(' '));
+/** A short token: 3 letters or fewer, or a number ("5,", "24", "hai."). */
+export const isShort = (t) => bare(t).length <= 3;
+
+/** True when a page ending on `last` cuts a number phrase that `next` continues. */
+function cutsNumber(last, next) {
+  if (!next) return false;
+  const a = bare(last), b = bare(next);
+  if (isNum(a) && (isNum(b) || UNIT_WORDS.has(b))) return true; // "22 | square yard", "8 | by 24"
+  if ((a === 'by' || a === 'x' || a === 'rs' || a === 'inr') && isNum(b)) return true; // "8 by | 24"
+  return false;
+}
+
+/** Cost of one caption page; lower is better. `next` is the word after the page. */
+function pageCost(words, next, alone) {
   const chars = words.reduce((n, w) => n + w.text.length, 0) + words.length - 1;
   if (words.length > MAX_PAGE_WORDS || (words.length > 1 && chars > MAX_PAGE_CHARS)) return Infinity;
   // A phrase end (comma, full stop) inside a page means two phrases share it.
@@ -133,7 +150,8 @@ function pageCost(words) {
   let cost = 1;
   if (!endsPhrase(last) && WEAK_WORDS.has(bare(last))) cost += 20;
   if (TAIL_WORDS.has(bare(words[0].text))) cost += 20;
-  if (words.length === 1) cost += 2;
+  if (!endsPhrase(last) && cutsNumber(last, next?.text)) cost += 20;
+  if (words.length === 1) cost += isShort(words[0].text) && !alone ? 20 : 2;
   return cost;
 }
 
@@ -148,7 +166,7 @@ export function captionPages(timed, len) {
   best[0] = 0;
   for (let j = 1; j <= n; j++) {
     for (let i = Math.max(0, j - MAX_PAGE_WORDS); i < j; i++) {
-      const c = best[i] + pageCost(timed.slice(i, j));
+      const c = best[i] + pageCost(timed.slice(i, j), timed[j], n === 1);
       if (c < best[j]) { best[j] = c; from[j] = i; }
     }
   }
@@ -163,11 +181,92 @@ export function captionPages(timed, len) {
 }
 
 /** True when a page ends mid-phrase: on a weak word, or with a phrase end inside it. */
-export function breaksMidPhrase(page, isFirst = false) {
+export function breaksMidPhrase(page, isFirst = false, next = null, alone = false) {
   const last = page.words[page.words.length - 1].text;
   return page.words.slice(0, -1).some((w) => endsPhrase(w.text))
     || (!endsPhrase(last) && WEAK_WORDS.has(bare(last)))
-    || (!isFirst && TAIL_WORDS.has(bare(page.words[0].text)));
+    || (!isFirst && TAIL_WORDS.has(bare(page.words[0].text)))
+    || (!endsPhrase(last) && cutsNumber(last, next?.text))
+    || (page.words.length === 1 && isShort(last) && !alone);
+}
+
+/**
+ * Words joined so a short token never stands alone on a line: "Phase 5," stays together,
+ * "8 by 24" stays together, "for sale" stays together. A short linking word joins the word
+ * after it; any other short token joins the word before it (or after it when it comes first or
+ * the word before ends a phrase); a number joins its unit. Returns groups of words.
+ */
+export function glueWords(words) {
+  const groups = [];
+  let carry = [];
+  words.forEach((w, i) => {
+    const prev = groups[groups.length - 1];
+    const prevWord = prev ? prev[prev.length - 1] : null;
+    // A short linking word ("for", "a", "to", "ke") leans on the word after it.
+    const leadsOn = isShort(w.text) && WEAK_WORDS.has(bare(w.text)) && !endsPhrase(w.text) && i + 1 < words.length;
+    if (leadsOn) { carry.push(w); return; }
+    const joinPrev = prev && !carry.length && !endsPhrase(prevWord.text) && (
+      isShort(w.text) || (isNum(prevWord.text) && UNIT_WORDS.has(bare(w.text))) || cutsNumber(prevWord.text, w.text));
+    if (joinPrev) { prev.push(w); return; }
+    const group = [...carry, w];
+    carry = [];
+    // A short token that cannot join backwards waits for the next word.
+    if (isShort(w.text) && group.length === 1 && i + 1 < words.length && !endsPhrase(w.text)) { carry = group; return; }
+    groups.push(group);
+  });
+  if (carry.length) {
+    if (groups.length) groups[groups.length - 1].push(...carry); else groups.push(carry);
+  }
+  return groups;
+}
+
+// Inter ExtraBold is about 0.6 em per letter on average, plus the space the words carry.
+const EM_PER_CHAR = 0.6;
+const groupWidth = (g, px) => (g.map((w) => w.text).join(' ').length + 0.4 * g.length) * EM_PER_CHAR * px;
+
+/** Lines as greedy wrapping would make them (the worst case; the renderer balances). */
+export function wrapLines(words, px, width) {
+  const lines = [];
+  let cur = [];
+  let used = 0;
+  for (const g of glueWords(words)) {
+    const gw = groupWidth(g, px);
+    const space = cur.length ? 0.4 * EM_PER_CHAR * px : 0;
+    if (cur.length && used + space + gw > width) { lines.push(cur); cur = []; used = 0; }
+    cur.push(...g);
+    used += (cur.length > g.length ? space : 0) + gw;
+  }
+  if (cur.length) lines.push(cur);
+  return lines;
+}
+
+/** The largest font size, down to `min`, at which the text fits in `maxLines` lines. */
+export function fitFont(words, base, width, maxLines, min = Math.round(base * 0.7)) {
+  for (let px = base; px > min; px -= 2) {
+    const lines = wrapLines(words, px, width);
+    const widest = Math.max(...glueWords(words).map((g) => groupWidth(g, px)));
+    if (lines.length <= maxLines && widest <= width) return px;
+  }
+  return min;
+}
+
+/** Text blocks and the place each has, for the check and the components. */
+export const TEXT_BOXES = {
+  hook: {px: 104, width: 830, lines: 3},
+  caption: {px: 84, width: 860, lines: 2},
+  fact: {px: 66, width: 684, lines: 2},
+  cta: {px: 112, width: 860, lines: 3},
+  sub: {px: 58, width: 800, lines: 1},
+  cover: {px: 132, width: 900, lines: 3},
+};
+
+/** Lines of one block, at the size the renderer uses, with any lone short token named. */
+export function layoutBlock(text, box) {
+  const words = parseLine(text);
+  const px = fitFont(words, box.px, box.width, box.lines);
+  const lines = wrapLines(words, px, box.width);
+  const lone = words.length > 1 ? lines.filter((l) => l.length === 1 && isShort(l[0].text)).map((l) => l[0].text) : [];
+  return {px, lines: lines.map((l) => l.map((w) => w.text).join(' ')), lone, fits: lines.length <= box.lines};
 }
 
 /** Spelling-blind form of a Roman Hinglish word: karthe = karte, bahot = bahut, aap = ap. */

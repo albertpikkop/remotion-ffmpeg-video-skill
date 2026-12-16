@@ -6,7 +6,7 @@ import {existsSync, readFileSync} from 'node:fs';
 import {dirname, join, resolve} from 'node:path';
 import {
   FPS, HOOK_SECONDS, MAX_GAP_SECONDS, MAX_SECONDS, breaksMidPhrase, buildTimeline, captionPages, changeMoments,
-  heardInShot, heardShare, overlaps, parseLine, plainText, textLayers, wordTimings,
+  TEXT_BOXES, heardInShot, heardShare, layoutBlock, overlaps, parseLine, plainText, textLayers, wordTimings,
 } from '../src/timeline.mjs';
 
 const file = resolve(process.argv[2] || 'reel.json');
@@ -61,7 +61,7 @@ shots.forEach((s, i) => {
   if (i > 0 && words.length) {
     const t = timed[i];
     const pages = captionPages(wordTimings(t, transcripts[s.clip]), t.frames / FPS);
-    const bad = pages.filter((p, k) => breaksMidPhrase(p, k === 0)).map((p) => `"${p.words.map((w) => w.text).join(' ')}"`);
+    const bad = pages.filter((p, k) => breaksMidPhrase(p, k === 0, pages[k + 1]?.words[0], words.length === 1)).map((p) => `"${p.words.map((w) => w.text).join(' ')}"`);
     check(!bad.length, `Shot ${i + 1} captions break at phrase ends`,
       bad.length ? `${bad.join(', ')} ends mid-phrase; reword the line or add a comma` : pages.map((p) => p.words.map((w) => w.text).join(' ')).join(' | '));
   }
@@ -79,6 +79,29 @@ const m = [...changeMoments(reel), total];
 let gap = 0, at = 0;
 for (let i = 1; i < m.length; i++) if (m[i] - m[i - 1] > gap) { gap = m[i] - m[i - 1]; at = m[i - 1]; }
 check(gap <= MAX_GAP_SECONDS, `A change at least every ${MAX_GAP_SECONDS} s`, `longest still stretch ${gap.toFixed(2)} s from ${at.toFixed(2)} s`);
+
+// No line of any text block holds a lone short token ("5,", "hai."), and every block fits.
+{
+  const blocks = [['Hook', hook.line, TEXT_BOXES.hook]];
+  shots.forEach((s, i) => {
+    if (i > 0) {
+      const t = timed[i];
+      captionPages(wordTimings(t, transcripts[s.clip]), t.frames / FPS)
+        .forEach((p, k) => blocks.push([`Shot ${i + 1} caption page ${k + 1}`, p.words.map((w) => w.text).join(' '), TEXT_BOXES.caption]));
+    }
+    (s.facts || []).forEach((f, k) => blocks.push([`Shot ${i + 1} fact card ${k + 1}`, f, TEXT_BOXES.fact]));
+  });
+  blocks.push(['End card', reel.cta?.text || '', TEXT_BOXES.cta]);
+  if (reel.cta?.sub) blocks.push(['End card line under it', reel.cta.sub, {...TEXT_BOXES.sub, lines: 2}]);
+  blocks.push(['Cover', reel.cover?.text || '', TEXT_BOXES.cover]);
+  const bad = [];
+  for (const [name, text, box] of blocks) {
+    const l = layoutBlock(text, box);
+    if (l.lone.length) bad.push(`${name}: "${l.lone.join('", "')}" alone on a line (${l.lines.join(' / ')})`);
+    else if (!l.fits) bad.push(`${name}: does not fit in ${box.lines} line(s) even at ${l.px}px; shorten it`);
+  }
+  check(!bad.length, 'No lone short word on a line; every text block fits', bad.length ? bad.slice(0, 3).join('; ') : `${blocks.length} blocks`);
+}
 
 // No two text layers on screen at the same time in the same place (the end card hides all).
 const clash = overlaps(textLayers(reel, transcripts));
