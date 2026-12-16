@@ -12,7 +12,12 @@
 - `transcribe.mjs`: on-laptop speech-to-text (whisper.cpp) for word timings; the owner's
   corrected line is what shows.
 - `check-reel.mjs`: the five class-2 rules checked before any render.
-- Measured on Linux, limited to 2 GB and 4 threads: 24 seconds rendered in 2 minutes 14 seconds.
+- After the first review: the call to action is a solid 2.5 s end card after the last shot,
+  so no other text can show under it; the check tests every text layer for overlap. Shot
+  labels are a test-mode overlay (`"guide": true`), never in the clips. Caption pages break at
+  phrase ends, with a check rule. The render is H.264 CRF 21 capped at 4 Mbit/s, AAC 128k,
+  faststart, checked by `verify-render.mjs` (under 15 MB); the 24 s sample is 8.6 MB, was 70 MB.
+- Measured on Linux, limited to 2 GB and 4 threads: 24 seconds rendered in 1 minute 53 seconds.
   Not yet tried on a Mac, on Windows, or with real owner footage.
 
 ## v0.3.0, 4 September 2026

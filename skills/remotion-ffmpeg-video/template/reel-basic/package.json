@@ -8,10 +8,11 @@
     "test": "node --test scripts/test-timeline.mjs",
     "studio": "remotion studio",
     "stills": "node scripts/stills.mjs",
-    "render": "remotion render Reel out/reel.mp4 --props=reel.json --concurrency=2 --x264-preset=veryfast --crf=23 --color-space=bt709",
+    "render": "remotion render Reel out/reel.mp4 --props=reel.json --concurrency=2 --x264-preset=medium --crf=21 --max-rate=4M --buffer-size=8M --audio-bitrate=128k --color-space=bt709 && node scripts/verify-render.mjs out/reel.mp4",
     "cover": "remotion still Cover out/cover.jpg --props=reel.json --image-format=jpeg --jpeg-quality=90",
     "prep": "python3 scripts/prep_clips.py raw public/clips",
-    "transcribe": "node scripts/transcribe.mjs"
+    "transcribe": "node scripts/transcribe.mjs",
+    "verify": "node scripts/verify-render.mjs out/reel.mp4"
   },
   "dependencies": {
     "@remotion/bundler": "4.0.550",

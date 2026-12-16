@@ -2,7 +2,7 @@ import React from 'react';
 import {AbsoluteFill, Easing, interpolate, Sequence, spring, staticFile, useCurrentFrame, useVideoConfig} from 'remotion';
 import {Video} from '@remotion/media';
 import {FONT} from './font';
-import {buildTimeline, captionPages, factAt, parseLine, punchTimes, wordTimings} from './timeline.mjs';
+import {LAYOUT, buildTimeline, captionPages, factAt, parseLine, punchTimes, wordTimings} from './timeline.mjs';
 import type {ReelProps, Shot, Word} from './types';
 
 const YELLOW = '#FFD400';
@@ -58,7 +58,7 @@ const Hook: React.FC<{line: string; accent: string}> = ({line, accent}) => {
   // Starts at 92% size, not at zero: frame 0 already shows every word.
   const s = interpolate(spring({frame, fps, durationInFrames: 10, config: {damping: 14}}), [0, 1], [0.92, 1]);
   return (
-    <AbsoluteFill style={{justifyContent: 'flex-start', alignItems: 'center', paddingTop: 560, paddingLeft: SAFE.left, paddingRight: SAFE.right - 40}}>
+    <AbsoluteFill style={{justifyContent: 'flex-start', alignItems: 'center', paddingTop: LAYOUT.hook.top, paddingLeft: SAFE.left, paddingRight: SAFE.right - 40}}>
       <div
         style={{
           fontFamily: FONT,
@@ -86,12 +86,12 @@ const Captions: React.FC<{words: Word[]; seconds: number; accent: string}> = ({w
   const frame = useCurrentFrame();
   const {fps} = useVideoConfig();
   const t = frame / fps;
-  const pages = captionPages(words, seconds);
+  const pages = captionPages(words, seconds) as {words: Word[]; start: number; end: number}[];
   const page = pages.find((p) => t >= p.start && t < p.end);
   if (!page) return null;
   const pop = spring({frame: frame - Math.round(page.start * fps), fps, durationInFrames: 6, config: {damping: 12}});
   return (
-    <AbsoluteFill style={{justifyContent: 'flex-start', alignItems: 'center', paddingTop: 1180, paddingLeft: SAFE.left, paddingRight: SAFE.right}}>
+    <AbsoluteFill style={{justifyContent: 'flex-start', alignItems: 'center', paddingTop: LAYOUT.captions.top, paddingLeft: SAFE.left, paddingRight: SAFE.right}}>
       <div
         style={{
           fontFamily: FONT,
@@ -118,7 +118,7 @@ const FactCard: React.FC<{text: string; index: number}> = ({text, index}) => {
   const p = spring({frame, fps, durationInFrames: 10, config: {damping: 11, stiffness: 180}});
   const tilt = index % 2 === 0 ? -3 : 2.5;
   return (
-    <AbsoluteFill style={{alignItems: index % 2 === 0 ? 'flex-start' : 'flex-end', paddingTop: 330 + index * 250, paddingLeft: SAFE.left + 10, paddingRight: SAFE.right}}>
+    <AbsoluteFill style={{alignItems: index % 2 === 0 ? 'flex-start' : 'flex-end', paddingTop: LAYOUT.fact(index).top, paddingLeft: SAFE.left + 10, paddingRight: SAFE.right}}>
       <div
         style={{
           fontFamily: FONT,
@@ -140,27 +140,41 @@ const FactCard: React.FC<{text: string; index: number}> = ({text, index}) => {
   );
 };
 
-/** The last seconds: what to do, large. */
-const CallToAction: React.FC<{text: string; sub?: string; accent: string}> = ({text, sub, accent}) => {
+/**
+ * The end card: what to do, large, on a solid background. It is its own segment after the
+ * last shot, so nothing else (footage, captions, fact cards, labels) is ever under it.
+ */
+const EndCard: React.FC<{text: string; sub?: string; accent: string}> = ({text, sub, accent}) => {
   const frame = useCurrentFrame();
   const {fps} = useVideoConfig();
   const p = spring({frame, fps, durationInFrames: 12, config: {damping: 13}});
-  const dim = interpolate(frame, [0, 8], [0, 0.55], {extrapolateRight: 'clamp', easing: Easing.out(Easing.quad)});
   return (
-    <AbsoluteFill>
-      <AbsoluteFill style={{backgroundColor: `rgba(0,0,0,${dim})`}} />
-      <AbsoluteFill style={{justifyContent: 'center', alignItems: 'center', paddingLeft: SAFE.left, paddingRight: SAFE.right - 40, paddingBottom: 620}}>
-        <div style={{fontFamily: FONT, fontWeight: 800, fontSize: 112, lineHeight: 1.05, textAlign: 'center', textShadow: shadow, transform: `scale(${interpolate(p, [0, 1], [0.6, 1])})`}}>
+    <AbsoluteFill style={{backgroundColor: '#111111'}}>
+      <AbsoluteFill style={{justifyContent: 'center', alignItems: 'center', paddingLeft: SAFE.left, paddingRight: SAFE.right - 40, paddingBottom: 260}}>
+        <div style={{fontFamily: FONT, fontWeight: 800, fontSize: 112, lineHeight: 1.05, textAlign: 'center', color: 'white', transform: `scale(${interpolate(p, [0, 1], [0.6, 1])})`}}>
           {parseLine(text).map((w, i) => (
             <WordSpan key={i} w={w} accent={accent} />
           ))}
         </div>
         {sub ? (
-          <div style={{marginTop: 36, fontFamily: FONT, fontWeight: 800, fontSize: 58, color: '#1A1A1A', backgroundColor: accent, padding: '16px 30px', borderRadius: 18, opacity: interpolate(frame, [6, 14], [0, 1], {extrapolateLeft: 'clamp', extrapolateRight: 'clamp'})}}>
+          <div style={{marginTop: 40, fontFamily: FONT, fontWeight: 800, fontSize: 58, color: '#1A1A1A', backgroundColor: accent, padding: '16px 30px', borderRadius: 18, opacity: interpolate(frame, [6, 14], [0, 1], {extrapolateLeft: 'clamp', extrapolateRight: 'clamp', easing: Easing.out(Easing.quad)})}}>
             {sub}
           </div>
         ) : null}
       </AbsoluteFill>
+    </AbsoluteFill>
+  );
+};
+
+/** Test mode only ("guide": true in reel.json): which shot and clip time is on screen. */
+const GuideLabel: React.FC<{shot: number; clip: string; from: number}> = ({shot, clip, from}) => {
+  const frame = useCurrentFrame();
+  const {fps} = useVideoConfig();
+  return (
+    <AbsoluteFill style={{paddingTop: LAYOUT.guide.top, paddingLeft: SAFE.left}}>
+      <div style={{alignSelf: 'flex-start', fontFamily: FONT, fontWeight: 800, fontSize: 40, color: '#00E5FF', backgroundColor: 'rgba(0,0,0,0.7)', padding: '10px 18px', borderRadius: 10}}>
+        {`TEST: shot ${shot}, ${clip} at ${(from + frame / fps).toFixed(1)} s`}
+      </div>
     </AbsoluteFill>
   );
 };
@@ -176,10 +190,9 @@ export const Reel: React.FC<ReelProps> = (props) => {
           <MovingClip shot={s} frames={s.frames} />
         </Sequence>
       ))}
-      <Sequence from={ctaStart} durationInFrames={totalFrames - ctaStart} name="Call to action">
-        <CallToAction text={props.cta.text} sub={props.cta.sub} accent={accent} />
+      <Sequence from={ctaStart} durationInFrames={totalFrames - ctaStart} name="End card">
+        <EndCard text={props.cta.text} sub={props.cta.sub} accent={accent} />
       </Sequence>
-      {/* Words go on top of everything, so the call to action never hides a spoken word. */}
       {shots.map((s) => {
         const seconds = s.frames / fps;
         const words = wordTimings(s, props.transcripts?.[s.clip] ?? null) as Word[];
@@ -191,6 +204,7 @@ export const Reel: React.FC<ReelProps> = (props) => {
                 <FactCard text={f} index={i} />
               </Sequence>
             ))}
+            {props.guide ? <GuideLabel shot={s.index + 1} clip={s.clip} from={s.from} /> : null}
           </Sequence>
         );
       })}

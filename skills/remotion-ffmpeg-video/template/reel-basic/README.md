@@ -11,11 +11,17 @@ code in class.
 | Class 2 rule | What the template does |
 |---|---|
 | Opening line and picture by 1.5 s | Shot 1's line is on screen, full size, from the first frame. The check fails if speaking starts after 0.4 s and tells you the `from` to set. |
-| Every word on screen, key words in colour | Word-timed captions, 3 words at a time. Words in `*stars*` are yellow. |
+| Every word on screen, key words in colour | Word-timed captions, up to 4 words and 18 letters a page, broken at phrase ends (never after "a", "for", "every", never across a comma). Words in `*stars*` are yellow. The check fails a line that cannot be broken well and asks for a comma or a rewording. |
 | One or two fact cards | `facts` on a shot become yellow sticky notes that pop on. |
 | A change every 2 to 3 s | A cut, or a punch-in at least every 2.4 s inside a shot. The check measures it. |
-| Ends with what to do | The last 3 s: the `cta` text large, with a yellow line under it. |
+| Ends with what to do | A 2.5 s end card after the last shot: the `cta` text large on a solid background, a yellow line under it. Nothing else is on screen then. |
 | Cover | `npm run cover` makes a JPG from one clip frame and 3 to 6 words. |
+| Text never overlaps | The check places every text layer (hook, captions, fact cards, end card) in time and on the frame, and fails any two that meet. |
+| Small enough to post from a phone | H.264 at CRF 21 capped at 4 Mbit/s, AAC 128k, faststart. `npm run render` ends with `verify-render.mjs`: under 15 MB, 1080 by 1920, 30 fps, under 30 s, index at the front. |
+
+**Test mode.** `"guide": true` in `reel.json` puts a small cyan label on every shot (shot number,
+clip, time in the clip) for checking the order. The check fails while it is on, so it never
+reaches a real render. The test clips themselves carry no words.
 
 ## Set up once per laptop (before class 2)
 Needs Node, FFmpeg and Python 3 (facilitator sheet, steps 2 and 6).
@@ -40,14 +46,14 @@ Needs Node, FFmpeg and Python 3 (facilitator sheet, steps 2 and 6).
    is what shows; the speech-to-text only gives the timing.
 5. `npm run check`. Fix every `FAIL` it prints, then run it again.
 6. Optional: `npm run stills` writes review frames to `out/stills` in about 1.5 minutes.
-7. `npm run render` writes `out/reel.mp4`. `npm run cover` writes `out/cover.jpg`.
+7. `npm run render` writes `out/reel.mp4` and checks it can be posted. `npm run cover` writes `out/cover.jpg`.
 8. Check the file with the skill's audit: `python3 "<skill folder>/scripts/media_audit.py" out/reel.mp4 --decode --sha256`.
    Then the owner plays it to the end.
 
 Every change after the render means another render: collect the changes into one message.
 
 ## Measured on our Lenovo (Linux), limited to 2 GB memory and 4 threads
-The sample: 6 stand-in clips, 24 s, captions, 2 fact cards, call to action. Each step ran
+The sample: 6 stand-in clips (21.5 s) and the 2.5 s end card, captions, 2 fact cards. Each step ran
 alone under `systemd-run --user --scope -p MemoryMax=2G -p MemorySwapMax=0` and `taskset -c 0-3`,
 from a fresh copy of these files.
 
@@ -58,10 +64,15 @@ from a fresh copy of these files.
 | Prepare 6 clips (`prep_clips.py`) | 22 to 39 s | 0.4 GB |
 | `npm run check`, `npm test` | under 1 s | |
 | Review stills, 11 frames | 27 s to 1 min 30 s | 0.6 GB |
-| **Render 24 s** (4 runs) | **1 min 36 s to 3 min 6 s**; the first run after install is the slowest | 1.3 GB |
+| **Render 24 s** | **1 min 53 s** for the kept sample (8.6 MB); 1 min 36 s to 3 min 6 s over earlier runs; the first run after install is the slowest | 1.1 to 1.3 GB |
 | Cover | 17 to 33 s | 0.7 GB |
 | Speech-to-text, first run (build whisper.cpp, 150 MB model) | 6 min | under 2 GB |
 | Speech-to-text after that | 4 s for 11 s of speech | |
+
+The kept sample was rendered while other jobs kept the machine at a load of 35 to 39.
+Quality against a near-lossless render of the same reel (SSIM, 1.0 is identical): 0.94 overall,
+0.98 to 1.0 on ordinary shots and text, 0.73 to 0.91 on the two random-noise test patterns, which
+are the worst case for any encoder. Text stays sharp on all of them.
 
 No run was stopped for memory. The 1.3 GB is the program's own memory; the system's file
 cache filled the rest of the 2 GB, which is normal and is given back when needed.
@@ -84,6 +95,8 @@ An owner's laptop has not been timed and may be slower. If the render runs out o
 | `scripts/transcribe.mjs` | On-laptop speech-to-text into `public/captions/index.json`. |
 | `scripts/check-reel.mjs` | The five class-2 rules, checked before the render. |
 | `scripts/stills.mjs` | Review frames. |
+| `scripts/verify-render.mjs` | After the render: size, format, faststart. |
+| `scripts/test-timeline.mjs` | Unit tests for the timing, caption and overlap rules (`npm test`). |
 | `scripts/make_test_clips.py` | Stand-in clips for the render test. |
 | `public/fonts` | Inter ExtraBold, SIL Open Font License (`Inter-OFL.txt`). |
 

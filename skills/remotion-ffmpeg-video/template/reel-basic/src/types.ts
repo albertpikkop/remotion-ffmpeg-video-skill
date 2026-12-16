@@ -20,6 +20,8 @@ export type ReelProps = {
   shots: Shot[];
   cta: {text: string; sub?: string};
   cover: {clip: string; at: number; text: string};
+  /** Test mode: show which shot and clip time is on screen. Never on for a real reel. */
+  guide?: boolean;
   /** Filled in by calculateMetadata from public/captions/<clip>.json, when present. */
   transcripts?: Record<string, Caption[] | null>;
 };

@@ -1,7 +1,7 @@
 // Unit tests for the timing rules: node --test scripts/test-timeline.mjs
 import assert from 'node:assert/strict';
 import {test} from 'node:test';
-import {buildTimeline, captionPages, changeMoments, parseLine, punchTimes, wordTimings} from '../src/timeline.mjs';
+import {breaksMidPhrase, buildTimeline, captionPages, changeMoments, overlaps, parseLine, punchTimes, textLayers, wordTimings} from '../src/timeline.mjs';
 
 const reel = {
   shots: [
@@ -19,7 +19,7 @@ test('key words in stars', () => {
 test('shots touch, frames add up, rounding once', () => {
   const {shots, totalFrames} = buildTimeline(reel);
   for (let i = 1; i < shots.length; i++) assert.equal(shots[i].startFrame, shots[i - 1].startFrame + shots[i - 1].frames);
-  assert.equal(totalFrames, 450);
+  assert.equal(totalFrames, 450 + 75); // shots, then the 2.5 s end card
 });
 
 test('a punch-in keeps every still stretch under 2.5 s, never on a cut', () => {
@@ -57,7 +57,24 @@ test('a corrected line with a different word count is spread over the spoken spa
 test('caption pages hold at most 3 words and cover the shot', () => {
   const words = wordTimings(reel.shots[2], null);
   const pages = captionPages(words, 7.7);
-  assert.ok(pages.every((p) => p.words.length <= 3));
+  assert.ok(pages.every((p) => p.words.length <= 4));
   assert.equal(pages[0].start, 0);
   assert.equal(pages[pages.length - 1].end, 7.7);
+});
+
+test('captions break at phrase ends, not after "every" or "for a"', () => {
+  const pages = (line) => captionPages(wordTimings({seconds: 4, line}, null), 4).map((p) => p.words.map((w) => w.text).join(' '));
+  assert.deepEqual(pages('We *stitch* every cover to *measure*.'), ['We stitch', 'every cover', 'to measure.']);
+  assert.deepEqual(pages('Message us on WhatsApp for a *free* sample.'), ['Message us', 'on WhatsApp', 'for a free sample.']);
+  assert.deepEqual(pages('Fresh daily, delivered free.'), ['Fresh daily,', 'delivered free.']);
+  assert.equal(breaksMidPhrase({words: [{text: 'WhatsApp'}, {text: 'for'}, {text: 'a'}]}), true);
+});
+
+test('nothing overlaps the end card; a fact card on the hook shot is caught', () => {
+  assert.deepEqual(overlaps(textLayers(reel)), []);
+  const bad = {...reel, shots: [{...reel.shots[0], facts: ['Rs 900', 'Open Sunday']}, ...reel.shots.slice(1)]};
+  const clash = overlaps(textLayers(bad));
+  assert.ok(clash.some(([a, b]) => a.name === 'hook' && b.name.includes('fact card 2')));
+  const ends = textLayers(reel).filter((l) => l.name !== 'end card').every((l) => l.to <= buildTimeline(reel).ctaStart / 30 + 1e-9);
+  assert.ok(ends);
 });

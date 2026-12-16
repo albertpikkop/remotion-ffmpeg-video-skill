@@ -5,7 +5,8 @@
 import {existsSync, readFileSync} from 'node:fs';
 import {dirname, join, resolve} from 'node:path';
 import {
-  FPS, HOOK_SECONDS, MAX_GAP_SECONDS, MAX_SECONDS, buildTimeline, changeMoments, parseLine, plainText, wordTimings,
+  FPS, HOOK_SECONDS, MAX_GAP_SECONDS, MAX_SECONDS, breaksMidPhrase, buildTimeline, captionPages, changeMoments,
+  overlaps, parseLine, plainText, textLayers, wordTimings,
 } from '../src/timeline.mjs';
 
 const file = resolve(process.argv[2] || 'reel.json');
@@ -30,6 +31,7 @@ const hookWords = parseLine(hook.line).length;
 check(hookWords >= 2 && hookWords <= 6, 'Hook line is 2 to 6 words', `"${plainText(hook.line)}" is ${hookWords} words`);
 const transcripts = readJson(join(root, 'public/captions/index.json')) || {};
 const hookCaps = transcripts[hook.clip];
+const {shots: timed} = buildTimeline(reel);
 if (hookCaps && hookCaps.length) {
   const end = hookCaps[hookCaps.length - 1].endMs / 1000 - (hook.from || 0);
   const lineEnd = Math.min(end, ...wordTimings(hook, hookCaps).slice(-1).map((w) => w.end));
@@ -47,6 +49,13 @@ shots.forEach((s, i) => {
   check(keys >= 1 && keys <= 2, `Shot ${i + 1} has 1 or 2 key words in *stars*`, `${keys} marked`);
   const perSecond = words.length / s.seconds;
   check(perSecond <= 4, `Shot ${i + 1} captions readable (at most 4 words a second)`, `${perSecond.toFixed(1)} a second`);
+  if (i > 0 && words.length) {
+    const t = timed[i];
+    const pages = captionPages(wordTimings(t, transcripts[s.clip]), t.frames / FPS);
+    const bad = pages.filter(breaksMidPhrase).map((p) => `"${p.words.map((w) => w.text).join(' ')}"`);
+    check(!bad.length, `Shot ${i + 1} captions break at phrase ends`,
+      bad.length ? `${bad.join(', ')} ends mid-phrase; reword the line or add a comma` : pages.map((p) => p.words.map((w) => w.text).join(' ')).join(' | '));
+  }
 });
 
 // 3. One or two fact cards, short enough to read on a phone.
@@ -62,10 +71,17 @@ let gap = 0, at = 0;
 for (let i = 1; i < m.length; i++) if (m[i] - m[i - 1] > gap) { gap = m[i] - m[i - 1]; at = m[i - 1]; }
 check(gap <= MAX_GAP_SECONDS, `A change at least every ${MAX_GAP_SECONDS} s`, `longest still stretch ${gap.toFixed(2)} s from ${at.toFixed(2)} s`);
 
+// No two text layers on screen at the same time in the same place (the end card hides all).
+const clash = overlaps(textLayers(reel, transcripts));
+check(!clash.length, 'No text layers overlap', clash.length
+  ? clash.slice(0, 3).map(([a, b]) => `${a.name} and ${b.name} at ${Math.max(a.from, b.from).toFixed(2)} s`).join('; ')
+  : 'hook, captions, fact cards and end card each have their own time or place');
+check(!reel.guide, 'Test labels off ("guide" is not true)', reel.guide ? 'turn "guide" off before the real render' : 'off');
+
 // 5. It ends with what to do.
 const ctaWords = parseLine(reel.cta?.text).length;
 check(ctaWords >= 2 && ctaWords <= 7, 'Call to action, 2 to 7 words', `"${plainText(reel.cta?.text)}"`);
-check(total - ctaStart / FPS >= 2.5, 'Call to action on screen 2.5 s or more', `${(total - ctaStart / FPS).toFixed(2)} s`);
+check(total - ctaStart / FPS >= 2.5, 'End card on screen 2.5 s or more', `${(total - ctaStart / FPS).toFixed(2)} s`);
 
 // Cover, clips, house rules.
 const coverWords = parseLine(reel.cover?.text).length;

@@ -6,7 +6,8 @@
 
 They look like a phone's files on purpose: upright 1080 by 1920 at 60 fps, one clip stored
 sideways with a rotation flag (shot 2), one filmed landscape (shot 5, cropped by the prep),
-half a second of silence before the first line, and a tone for a voice. Pictures are ffmpeg test patterns with the shot's name on them.
+half a second of silence before the first line, and a tone for a voice. Pictures are plain ffmpeg test patterns. To see which shot is which, set "guide": true
+in reel.json for a test render.
 Nothing here is real footage; never post these.
 """
 import shutil
@@ -35,13 +36,9 @@ def main():
         rotate = name == "2"
         if rotate:
             src = src.replace("1920x1080", "1080x1920")
-        text = label.replace(":", "\\:")
-        vf = (f"drawtext=text='{text}':fontcolor=white:fontsize=60:box=1:boxcolor=black@0.6:boxborderw=24:"
-              "x=(w-text_w)/2:y=h*0.42,"
-              "drawtext=text='TEST CLIP %{eif\\:t\\:d}.%{eif\\:mod(t*10\\,10)\\:d}s':fontcolor=yellow:"
-              "fontsize=44:x=(w-text_w)/2:y=h*0.52")
-        if rotate:
-            vf += ",transpose=2"
+        # No words are burned into the pictures: shot labels are a test-mode overlay in the
+        # reel itself ("guide": true in reel.json), so they never reach a real render.
+        vf = "transpose=2" if rotate else "null"
         voice = f"sine=frequency=220:duration={secs - quiet}:sample_rate=48000,volume=0.3"
         a = (f"anullsrc=r=48000:cl=mono,atrim=0:{quiet}[q];{voice}[s];[q][s]concat=n=2:v=0:a=1[a]"
              if quiet else f"{voice}[a]")

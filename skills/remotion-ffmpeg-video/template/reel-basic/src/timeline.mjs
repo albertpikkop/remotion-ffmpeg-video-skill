@@ -9,7 +9,19 @@ export const HOOK_SECONDS = 1.5;
 export const MAX_GAP_SECONDS = 3;
 // A punch-in on any stretch of one shot longer than this, so the picture keeps changing.
 export const PUNCH_EVERY = 2.4;
-export const CTA_SECONDS = 3;
+// The end card is its own segment after the last shot: a solid card, so no footage, caption,
+// fact card or label can show under it.
+export const CTA_SECONDS = 2.5;
+
+// Where each text layer sits on the 1080 by 1920 frame (pixels from the top). The components
+// draw at these places and the check tests them for overlap, so the two cannot drift apart.
+export const LAYOUT = {
+  guide: {top: 130, bottom: 230},
+  fact: (i) => ({top: 330 + i * 250, bottom: 330 + i * 250 + 210}),
+  hook: {top: 560, bottom: 1010},
+  captions: {top: 1180, bottom: 1380},
+  cta: {top: 0, bottom: HEIGHT},
+};
 
 /** "Sofa covers in *Kharar*?" -> [{text:"Sofa"...}, {text:"Kharar?", key:true}] */
 export function parseLine(line) {
@@ -34,9 +46,9 @@ export function buildTimeline(reel, fps = FPS) {
     const end = Math.round(acc * fps);
     shots.push({...s, index: i, from: Number(s.from || 0), startFrame: start, frames: end - start, startSec: start / fps});
   }
-  const totalFrames = shots.length ? shots[shots.length - 1].startFrame + shots[shots.length - 1].frames : fps;
-  const ctaFrames = Math.min(Math.round(CTA_SECONDS * fps), totalFrames);
-  return {shots, totalFrames, ctaStart: totalFrames - ctaFrames, fps};
+  const ctaStart = shots.length ? shots[shots.length - 1].startFrame + shots[shots.length - 1].frames : 0;
+  const totalFrames = ctaStart + Math.round(CTA_SECONDS * fps);
+  return {shots, totalFrames, ctaStart, fps};
 }
 
 /** Times (seconds from the shot start) at which the picture punches in or out. */
@@ -87,24 +99,95 @@ export function wordTimings(shot, transcript) {
   });
 }
 
-/** Group timed words into caption pages of at most 3 words or 18 characters. */
+// Words a caption page should not end on: the phrase goes on after them.
+export const WEAK_WORDS = new Set(('a an the and or but so to of in on at for from with by as into onto than '
+  + 'our your my his her their its this that these those every each some any no very per '
+  + 'is are was were be will can do does we you i it they he she aur ya ke ki ka').split(' '));
+const bare = (t) => t.toLowerCase().replace(/[^\p{L}\p{N}']/gu, '');
+const endsPhrase = (t) => /[.,!?;:]["')]*$/.test(t);
+export const MAX_PAGE_WORDS = 4;
+export const MAX_PAGE_CHARS = 18;
+
+/** Cost of one caption page; lower is better. */
+function pageCost(words) {
+  const chars = words.reduce((n, w) => n + w.text.length, 0) + words.length - 1;
+  if (words.length > MAX_PAGE_WORDS || (words.length > 1 && chars > MAX_PAGE_CHARS)) return Infinity;
+  // A phrase end (comma, full stop) inside a page means two phrases share it.
+  if (words.slice(0, -1).some((w) => endsPhrase(w.text))) return Infinity;
+  const last = words[words.length - 1].text;
+  let cost = 1;
+  if (!endsPhrase(last) && WEAK_WORDS.has(bare(last))) cost += 20;
+  if (words.length === 1) cost += 2;
+  return cost;
+}
+
+/**
+ * Group timed words into caption pages of up to 4 words and 18 characters, broken at phrase
+ * ends: never across a comma or full stop, and not after "a", "for", "every" and the like.
+ */
 export function captionPages(timed, len) {
-  const pages = [];
-  let cur = [];
-  for (const w of timed) {
-    const chars = cur.reduce((n, x) => n + x.text.length + 1, 0) + w.text.length;
-    if (cur.length && (cur.length >= 3 || chars > 18)) {
-      pages.push(cur);
-      cur = [];
+  const n = timed.length;
+  const best = new Array(n + 1).fill(Infinity);
+  const from = new Array(n + 1).fill(0);
+  best[0] = 0;
+  for (let j = 1; j <= n; j++) {
+    for (let i = Math.max(0, j - MAX_PAGE_WORDS); i < j; i++) {
+      const c = best[i] + pageCost(timed.slice(i, j));
+      if (c < best[j]) { best[j] = c; from[j] = i; }
     }
-    cur.push(w);
   }
-  if (cur.length) pages.push(cur);
+  const cuts = [];
+  for (let j = n; j > 0; j = from[j]) cuts.unshift([from[j], j]);
+  const pages = cuts.map(([i, j]) => timed.slice(i, j));
   return pages.map((words, i) => ({
     words,
     start: i === 0 ? 0 : words[0].start,
     end: i + 1 < pages.length ? pages[i + 1][0].start : len,
   }));
+}
+
+/** True when a page ends mid-phrase: on a weak word, or with a phrase end inside it. */
+export function breaksMidPhrase(page) {
+  const last = page.words[page.words.length - 1].text;
+  return page.words.slice(0, -1).some((w) => endsPhrase(w.text)) || (!endsPhrase(last) && WEAK_WORDS.has(bare(last)));
+}
+
+/**
+ * Every text layer the reel draws, with its time (seconds) and place (pixels). The Reel
+ * component draws from the same rules; the check tests these for overlap.
+ */
+export function textLayers(reel, transcripts = {}) {
+  const {shots, ctaStart, totalFrames, fps} = buildTimeline(reel);
+  const layers = [];
+  for (const s of shots) {
+    const len = s.frames / fps;
+    if (s.index === 0) {
+      layers.push({name: 'hook', from: s.startSec, to: s.startSec + len, ...LAYOUT.hook});
+    } else {
+      for (const p of captionPages(wordTimings(s, transcripts[s.clip]), len)) {
+        layers.push({name: `shot ${s.index + 1} caption "${p.words.map((w) => w.text).join(' ')}"`, from: s.startSec + p.start, to: s.startSec + p.end, ...LAYOUT.captions});
+      }
+    }
+    (s.facts || []).slice(0, 2).forEach((f, i) => {
+      layers.push({name: `shot ${s.index + 1} fact card ${i + 1}`, from: s.startSec + factAt(i), to: s.startSec + len, ...LAYOUT.fact(i)});
+    });
+  }
+  layers.push({name: 'end card', from: ctaStart / fps, to: totalFrames / fps, ...LAYOUT.cta});
+  return layers;
+}
+
+/** Pairs of text layers on screen at the same time in the same place. */
+export function overlaps(layers) {
+  const out = [];
+  for (let i = 0; i < layers.length; i++) {
+    for (let j = i + 1; j < layers.length; j++) {
+      const a = layers[i], b = layers[j];
+      const time = Math.min(a.to, b.to) - Math.max(a.from, b.from) > 0.001;
+      const place = Math.min(a.bottom, b.bottom) - Math.max(a.top, b.top) > 0;
+      if (time && place) out.push([a, b]);
+    }
+  }
+  return out;
 }
 
 /**
