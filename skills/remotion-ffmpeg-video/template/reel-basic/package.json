@@ -8,7 +8,7 @@
     "test": "node --test scripts/test-timeline.mjs",
     "studio": "remotion studio",
     "stills": "node scripts/stills.mjs",
-    "render": "remotion render Reel out/reel.mp4 --props=reel.json --concurrency=2 --x264-preset=veryfast --crf=23",
+    "render": "remotion render Reel out/reel.mp4 --props=reel.json --concurrency=2 --x264-preset=veryfast --crf=23 --color-space=bt709",
     "cover": "remotion still Cover out/cover.jpg --props=reel.json --image-format=jpeg --jpeg-quality=90",
     "prep": "python3 scripts/prep_clips.py raw public/clips",
     "transcribe": "node scripts/transcribe.mjs"

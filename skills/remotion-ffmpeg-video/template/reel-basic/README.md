@@ -47,24 +47,31 @@ Needs Node, FFmpeg and Python 3 (facilitator sheet, steps 2 and 6).
 Every change after the render means another render: collect the changes into one message.
 
 ## Measured on our Lenovo (Linux), limited to 2 GB memory and 4 threads
-The sample: 6 stand-in clips, 24 s, captions, 2 fact cards, call to action.
+The sample: 6 stand-in clips, 24 s, captions, 2 fact cards, call to action. Each step ran
+alone under `systemd-run --user --scope -p MemoryMax=2G -p MemorySwapMax=0` and `taskset -c 0-3`,
+from a fresh copy of these files.
 
-| Step | Time |
-|---|---|
-| Prepare 6 clips (`prep_clips.py`) | 39 s |
-| Check | under 1 s |
-| Review stills (11 frames) | 1 min 30 s |
-| Render 24 s | 2 min 14 s |
-| Cover | RENDER_COVER |
-| Speech-to-text, first run (build and model download) | WHISPER_FIRST |
-| Speech-to-text, per clip after that | WHISPER_PER_CLIP |
+| Step | Time | Memory used |
+|---|---|---|
+| `npm ci` | 11 s | 0.5 GB |
+| `npx remotion browser ensure` | 38 s | 0.1 GB |
+| Prepare 6 clips (`prep_clips.py`) | 22 to 39 s | 0.4 GB |
+| `npm run check`, `npm test` | under 1 s | |
+| Review stills, 11 frames | 27 s to 1 min 30 s | 0.6 GB |
+| **Render 24 s** (4 runs) | **1 min 36 s to 3 min 6 s**; the first run after install is the slowest | 1.3 GB |
+| Cover | 17 to 33 s | 0.7 GB |
+| Speech-to-text, first run (build whisper.cpp, 150 MB model) | 6 min | under 2 GB |
+| Speech-to-text after that | 4 s for 11 s of speech | |
 
-An owner's laptop is slower than this desktop; expect up to two times these numbers. If the
-render runs out of memory, change `--concurrency=2` to `--concurrency=1` in `package.json`.
+No run was stopped for memory. The 1.3 GB is the program's own memory; the system's file
+cache filled the rest of the 2 GB, which is normal and is given back when needed.
+
+An owner's laptop has not been timed and may be slower. If the render runs out of memory, change `--concurrency=2` to `--concurrency=1` in `package.json`.
 
 ## Not yet tested
 - On a Mac or a Windows laptop. Only on Linux.
-- With real owner footage, real Hinglish speech, or iPhone HDR clips. The HDR fix in `prep_clips.py`
+- With real owner footage, Hinglish or Hindi speech, or iPhone HDR clips. Speech-to-text was tried only
+  on whisper.cpp's English sample (correct words and times) and on test tones (it heard no words). The HDR fix in `prep_clips.py`
   ran only in code review, not on a real HDR file.
 - Posting the file to Instagram or Facebook.
 
