@@ -1,0 +1,24 @@
+// Review frames before the full render: the first frame, the 1.5 s mark, the middle of every
+// shot, each fact card, the call to action and the last frame. One bundle, many stills.
+//   node scripts/stills.mjs          writes out/stills/*.jpg
+import {mkdirSync, readFileSync} from 'node:fs';
+import {resolve} from 'node:path';
+import {bundle} from '@remotion/bundler';
+import {renderStill, selectComposition} from '@remotion/renderer';
+import {FPS, buildTimeline, factAt} from '../src/timeline.mjs';
+
+const reel = JSON.parse(readFileSync('reel.json', 'utf8'));
+const {shots, totalFrames, ctaStart} = buildTimeline(reel);
+const frames = new Map([[0, 'first'], [Math.round(1.5 * FPS), 'hook-1.5s'], [ctaStart + 20, 'cta'], [totalFrames - 1, 'last']]);
+for (const s of shots) {
+  frames.set(s.startFrame + Math.floor(s.frames / 2), `shot${s.index + 1}-middle`);
+  (s.facts || []).forEach((_, i) => frames.set(s.startFrame + Math.round((factAt(i) + 0.6) * FPS), `shot${s.index + 1}-fact${i + 1}`));
+}
+mkdirSync('out/stills', {recursive: true});
+const serveUrl = await bundle({entryPoint: resolve('src/index.ts')});
+const composition = await selectComposition({serveUrl, id: 'Reel', inputProps: reel});
+for (const [f, name] of [...frames].sort((a, b) => a[0] - b[0])) {
+  const output = resolve(`out/stills/${String(f).padStart(4, '0')}-${name}.jpg`);
+  await renderStill({serveUrl, composition, frame: f, output, inputProps: reel, imageFormat: 'jpeg', jpegQuality: 85, overwrite: true});
+  console.log(output);
+}

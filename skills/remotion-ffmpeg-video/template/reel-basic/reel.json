@@ -1,0 +1,13 @@
+{
+  "accent": "#FFD400",
+  "shots": [
+    {"clip": "1.mp4", "from": 0.35, "seconds": 3, "line": "Sofa covers in *Kharar*?"},
+    {"clip": "2.mp4", "seconds": 4, "line": "We *stitch* every cover to *measure*."},
+    {"clip": "3a.mp4", "seconds": 4.5, "line": "We measure your sofa at *home*,"},
+    {"clip": "3b.mp4", "seconds": 4.5, "line": "then cut and *stitch* in our *shop*."},
+    {"clip": "4.mp4", "seconds": 4, "line": "This *fabric* is *washable*.", "facts": ["Rs 1,200 a seat", "Ready in 5 days"]},
+    {"clip": "5.mp4", "seconds": 4, "line": "Message us on WhatsApp for a *free* sample."}
+  ],
+  "cta": {"text": "Message us on *WhatsApp*", "sub": "Ask for a free fabric sample"},
+  "cover": {"clip": "1.mp4", "at": 1.0, "text": "Sofa covers in *Kharar*"}
+}

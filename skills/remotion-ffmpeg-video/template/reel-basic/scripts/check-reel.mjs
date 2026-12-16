@@ -1,0 +1,88 @@
+// Checks reel.json against the five rules of the class-2 reel before any render.
+//   node scripts/check-reel.mjs reel.json
+// Exit 0 when every rule passes. Reads public/clips/clips.json (from prep_clips.py) and
+// public/captions/index.json (from transcribe.mjs) when they are there.
+import {existsSync, readFileSync} from 'node:fs';
+import {dirname, join, resolve} from 'node:path';
+import {
+  FPS, HOOK_SECONDS, MAX_GAP_SECONDS, MAX_SECONDS, buildTimeline, changeMoments, parseLine, plainText, wordTimings,
+} from '../src/timeline.mjs';
+
+const file = resolve(process.argv[2] || 'reel.json');
+const root = dirname(file);
+const reel = JSON.parse(readFileSync(file, 'utf8'));
+const readJson = (p) => (existsSync(p) ? JSON.parse(readFileSync(p, 'utf8')) : null);
+const clips = readJson(join(root, 'public/clips/clips.json'));
+
+const results = [];
+const check = (ok, rule, detail) => results.push({ok, rule, detail});
+
+const shots = reel.shots || [];
+const {totalFrames, ctaStart} = buildTimeline(reel);
+const total = totalFrames / FPS;
+check(shots.length >= 3, 'At least 3 shots', `${shots.length} shots`);
+check(total >= 6 && total <= MAX_SECONDS, `Length 6 to ${MAX_SECONDS} s`, `${total.toFixed(2)} s`);
+
+// 1. Hook by 1.5 s: the opening line is on screen from frame 0 (the template does that);
+// it must be short, and the speaking must start right away.
+const hook = shots[0] || {};
+const hookWords = parseLine(hook.line).length;
+check(hookWords >= 2 && hookWords <= 6, 'Hook line is 2 to 6 words', `"${plainText(hook.line)}" is ${hookWords} words`);
+const transcripts = readJson(join(root, 'public/captions/index.json')) || {};
+const hookCaps = transcripts[hook.clip];
+if (hookCaps && hookCaps.length) {
+  const end = hookCaps[hookCaps.length - 1].endMs / 1000 - (hook.from || 0);
+  const lineEnd = Math.min(end, ...wordTimings(hook, hookCaps).slice(-1).map((w) => w.end));
+  check(lineEnd <= HOOK_SECONDS + 0.05, `Hook spoken by ${HOOK_SECONDS} s`, `ends at ${lineEnd.toFixed(2)} s`);
+} else if (clips && clips[hook.clip]) {
+  const s = clips[hook.clip].speech_starts_at - (hook.from || 0);
+  check(s <= 0.4, 'Speaking starts by 0.4 s in shot 1', `starts at ${s.toFixed(2)} s; set "from" to ${Math.max(0, clips[hook.clip].speech_starts_at - 0.15).toFixed(2)}`);
+}
+
+// 2. Captions: every shot has its words, and 1 or 2 key words per shot (the hook may have 1).
+shots.forEach((s, i) => {
+  const words = parseLine(s.line);
+  const keys = words.filter((w) => w.key).length;
+  check(words.length > 0, `Shot ${i + 1} has its spoken line`, `${words.length} words`);
+  check(keys >= 1 && keys <= 2, `Shot ${i + 1} has 1 or 2 key words in *stars*`, `${keys} marked`);
+  const perSecond = words.length / s.seconds;
+  check(perSecond <= 4, `Shot ${i + 1} captions readable (at most 4 words a second)`, `${perSecond.toFixed(1)} a second`);
+});
+
+// 3. One or two fact cards, short enough to read on a phone.
+const facts = shots.flatMap((s) => s.facts || []);
+check(facts.length >= 1 && facts.length <= 2, '1 or 2 fact cards', `${facts.length}`);
+facts.forEach((f) => check(f.length <= 24, `Fact card short: "${f}"`, `${f.length} of 24 characters`));
+shots.forEach((s, i) => check((s.facts || []).length <= 2 && (!(s.facts || []).length || s.seconds >= 2.5),
+  `Shot ${i + 1} fact cards fit`, `${(s.facts || []).length} cards in ${s.seconds} s`));
+
+// 4. Something changes at least every 3 s.
+const m = [...changeMoments(reel), total];
+let gap = 0, at = 0;
+for (let i = 1; i < m.length; i++) if (m[i] - m[i - 1] > gap) { gap = m[i] - m[i - 1]; at = m[i - 1]; }
+check(gap <= MAX_GAP_SECONDS, `A change at least every ${MAX_GAP_SECONDS} s`, `longest still stretch ${gap.toFixed(2)} s from ${at.toFixed(2)} s`);
+
+// 5. It ends with what to do.
+const ctaWords = parseLine(reel.cta?.text).length;
+check(ctaWords >= 2 && ctaWords <= 7, 'Call to action, 2 to 7 words', `"${plainText(reel.cta?.text)}"`);
+check(total - ctaStart / FPS >= 2.5, 'Call to action on screen 2.5 s or more', `${(total - ctaStart / FPS).toFixed(2)} s`);
+
+// Cover, clips, house rules.
+const coverWords = parseLine(reel.cover?.text).length;
+check(coverWords >= 3 && coverWords <= 6, 'Cover has 3 to 6 words', `${coverWords} words`);
+const allText = JSON.stringify(reel);
+check(!/[\u2014\u2013]/.test(allText), 'No em or en dashes', /[\u2014\u2013]/.test(allText) ? 'found one' : 'none');
+if (clips) {
+  for (const s of [...shots, {clip: reel.cover?.clip, from: reel.cover?.at, seconds: 0.04}]) {
+    const c = clips[s.clip];
+    check(!!c, `Clip ${s.clip} prepared`, c ? `${c.seconds} s long` : 'not in public/clips; run the prep step');
+    if (c) check((s.from || 0) + s.seconds <= c.seconds + 0.02, `Clip ${s.clip} is long enough`, `needs ${((s.from || 0) + s.seconds).toFixed(2)} s, has ${c.seconds} s`);
+  }
+} else {
+  check(false, 'Clips prepared', 'no public/clips/clips.json; run the prep step first');
+}
+
+const bad = results.filter((r) => !r.ok);
+for (const r of results) console.log(`${r.ok ? 'PASS' : 'FAIL'}  ${r.rule}  (${r.detail})`);
+console.log(bad.length ? `\n${bad.length} rule(s) failed. Fix reel.json, then run the check again.` : `\nAll ${results.length} checks pass. Length ${total.toFixed(2)} s.`);
+process.exit(bad.length ? 1 : 0);

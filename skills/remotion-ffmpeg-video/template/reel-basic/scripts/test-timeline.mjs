@@ -1,0 +1,63 @@
+// Unit tests for the timing rules: node --test scripts/test-timeline.mjs
+import assert from 'node:assert/strict';
+import {test} from 'node:test';
+import {buildTimeline, captionPages, changeMoments, parseLine, punchTimes, wordTimings} from '../src/timeline.mjs';
+
+const reel = {
+  shots: [
+    {clip: '1.mp4', seconds: 3, line: 'Sofa covers in *Kharar*?'},
+    {clip: '2.mp4', seconds: 4.3, line: 'We *stitch* to measure'},
+    {clip: '3.mp4', seconds: 7.7, line: 'a b c d e f g', facts: ['Rs 1,200']},
+  ],
+  cta: {text: 'Message us on *WhatsApp*'},
+};
+
+test('key words in stars', () => {
+  assert.deepEqual(parseLine('in *Kharar*?'), [{text: 'in', key: false}, {text: 'Kharar?', key: true}]);
+});
+
+test('shots touch, frames add up, rounding once', () => {
+  const {shots, totalFrames} = buildTimeline(reel);
+  for (let i = 1; i < shots.length; i++) assert.equal(shots[i].startFrame, shots[i - 1].startFrame + shots[i - 1].frames);
+  assert.equal(totalFrames, 450);
+});
+
+test('a punch-in keeps every still stretch under 2.5 s, never on a cut', () => {
+  for (const len of [2, 2.4, 3, 4.5, 6, 9.9]) {
+    const pts = [0, ...punchTimes(len), len];
+    for (let i = 1; i < pts.length; i++) assert.ok(pts[i] - pts[i - 1] <= 2.4 + 1e-9, `len ${len}`);
+  }
+  const m = [...changeMoments(reel), 15];
+  for (let i = 1; i < m.length; i++) assert.ok(m[i] - m[i - 1] <= 3, `gap at ${m[i - 1]}`);
+});
+
+test('transcript timing is used when the word count matches', () => {
+  const t = [{text: 'We', startMs: 1000, endMs: 1200}, {text: 'stitch', startMs: 1200, endMs: 1600},
+    {text: 'to', startMs: 1600, endMs: 1700}, {text: 'measure', startMs: 1700, endMs: 2300}];
+  const w = wordTimings({...reel.shots[1], from: 0.9}, t);
+  assert.deepEqual(w.map((x) => +x.start.toFixed(2)), [0.1, 0.3, 0.7, 0.8]);
+  assert.equal(w[1].key, true);
+});
+
+test('a word that started in the shot before is not counted', () => {
+  const t = [{text: 'before', startMs: 0, endMs: 1050}, {text: 'We', startMs: 1050, endMs: 1200},
+    {text: 'stitch', startMs: 1200, endMs: 1600}, {text: 'to', startMs: 1600, endMs: 1700}, {text: 'measure', startMs: 1700, endMs: 2300}];
+  const w = wordTimings({...reel.shots[1], from: 1.0}, t);
+  assert.equal(+w[0].start.toFixed(2), 0.05);
+});
+
+test('a corrected line with a different word count is spread over the spoken span', () => {
+  const t = [{text: 'We', startMs: 500, endMs: 900}, {text: 'stitch', startMs: 900, endMs: 2500}];
+  const w = wordTimings(reel.shots[1], t);
+  assert.equal(w.length, 4);
+  assert.equal(+w[0].start.toFixed(2), 0.5);
+  assert.equal(+w[3].end.toFixed(2), 2.5);
+});
+
+test('caption pages hold at most 3 words and cover the shot', () => {
+  const words = wordTimings(reel.shots[2], null);
+  const pages = captionPages(words, 7.7);
+  assert.ok(pages.every((p) => p.words.length <= 3));
+  assert.equal(pages[0].start, 0);
+  assert.equal(pages[pages.length - 1].end, 7.7);
+});

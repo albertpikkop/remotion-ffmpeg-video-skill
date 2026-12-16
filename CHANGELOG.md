@@ -1,5 +1,20 @@
 # Changelog
 
+## v0.4.0, 16 December 2026
+
+- `template/reel-basic`: a tested Remotion project for the Basic course class 2 reel. Phone
+  clips plus `reel.json` give a 9:16 reel under 30 seconds: the opening line on screen from
+  the first frame, word-timed captions with key words in yellow, one or two sticky-note fact
+  cards, a punch-in at least every 2.4 seconds, a large call to action, and a cover JPG.
+- `prep_clips.py`: FFmpeg preparation of phone footage (rotation, 4K and 60 fps, HDR, no sound,
+  location data removed, landscape cropped and reported), with a manifest of lengths and where
+  the speaking starts.
+- `transcribe.mjs`: on-laptop speech-to-text (whisper.cpp) for word timings; the owner's
+  corrected line is what shows.
+- `check-reel.mjs`: the five class-2 rules checked before any render.
+- Measured on Linux, limited to 2 GB and 4 threads: 24 seconds rendered in 2 minutes 14 seconds.
+  Not yet tried on a Mac, on Windows, or with real owner footage.
+
 ## v0.3.0, 4 September 2026
 
 Rewritten after a cold review of the skill and a second cold review of the three-skill journey.

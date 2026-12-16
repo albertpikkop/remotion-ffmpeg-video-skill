@@ -1,0 +1,84 @@
+# Reel template (Basic course, class 2)
+
+A ready, tested Remotion project. It turns an owner's phone clips and a short script into one
+vertical reel under 30 seconds. The owner's AI fills in `reel.json`; it does not write video
+code in class.
+
+[Sample render](preview/sample-reel.mp4) (small copy, made from the stand-in test clips) and
+[sample cover](preview/sample-cover.jpg). The business, prices and words in the sample are made up.
+
+## What every reel gets
+| Class 2 rule | What the template does |
+|---|---|
+| Opening line and picture by 1.5 s | Shot 1's line is on screen, full size, from the first frame. The check fails if speaking starts after 0.4 s and tells you the `from` to set. |
+| Every word on screen, key words in colour | Word-timed captions, 3 words at a time. Words in `*stars*` are yellow. |
+| One or two fact cards | `facts` on a shot become yellow sticky notes that pop on. |
+| A change every 2 to 3 s | A cut, or a punch-in at least every 2.4 s inside a shot. The check measures it. |
+| Ends with what to do | The last 3 s: the `cta` text large, with a yellow line under it. |
+| Cover | `npm run cover` makes a JPG from one clip frame and 3 to 6 words. |
+
+## Set up once per laptop (before class 2)
+Needs Node, FFmpeg and Python 3 (facilitator sheet, steps 2 and 6).
+
+1. Copy this folder to `my-business/reel`. Leave out `node_modules`, `out`, `raw` and `whisper` if they are there.
+2. In `my-business/reel`: `npm install`, then `npx remotion browser ensure` (downloads about 100 MB).
+3. Speech-to-text, first run: `node scripts/transcribe.mjs` downloads and builds whisper.cpp and a
+   150 MB model into `reel/whisper`. On a Mac it needs Apple's command line tools (`xcode-select --install`)
+   and `git`. Windows gets a ready-made build.
+4. Render test with no footage: `python3 scripts/make_test_clips.py` (Windows: `py -3 scripts\make_test_clips.py`),
+   then steps 2, 5 and 7 below. Write down the render minutes. Then delete the `raw` folder and
+   `public/clips/*.mp4`: never post the test clips.
+
+## In class (the owner's AI runs these; the owner checks)
+1. Put the phone clips in `reel/raw`, named `1`, `2`, `3a`, `3b`, `4`, `5` (any video type).
+2. Prepare them: `python3 scripts/prep_clips.py raw public/clips` (Windows: `py -3 scripts\prep_clips.py raw public\clips`).
+   It makes every clip 1080 by 1920, 30 fps, upright, normal colour, removes location data, and
+   says if a clip was landscape. The originals are not changed.
+3. Captions: `node scripts/transcribe.mjs` (add `--hi` for Hindi in Devanagari). It prints what it heard per clip.
+4. Fill `reel.json`: per shot the clip, `seconds`, the corrected `line` with 1 or 2 `*key*` words, `facts`
+   on the fact shot, then `cta` and `cover`. **The owner reads and corrects every line here.** The line
+   is what shows; the speech-to-text only gives the timing.
+5. `npm run check`. Fix every `FAIL` it prints, then run it again.
+6. Optional: `npm run stills` writes review frames to `out/stills` in about 1.5 minutes.
+7. `npm run render` writes `out/reel.mp4`. `npm run cover` writes `out/cover.jpg`.
+8. Check the file with the skill's audit: `python3 "<skill folder>/scripts/media_audit.py" out/reel.mp4 --decode --sha256`.
+   Then the owner plays it to the end.
+
+Every change after the render means another render: collect the changes into one message.
+
+## Measured on our Lenovo (Linux), limited to 2 GB memory and 4 threads
+The sample: 6 stand-in clips, 24 s, captions, 2 fact cards, call to action.
+
+| Step | Time |
+|---|---|
+| Prepare 6 clips (`prep_clips.py`) | 39 s |
+| Check | under 1 s |
+| Review stills (11 frames) | 1 min 30 s |
+| Render 24 s | 2 min 14 s |
+| Cover | RENDER_COVER |
+| Speech-to-text, first run (build and model download) | WHISPER_FIRST |
+| Speech-to-text, per clip after that | WHISPER_PER_CLIP |
+
+An owner's laptop is slower than this desktop; expect up to two times these numbers. If the
+render runs out of memory, change `--concurrency=2` to `--concurrency=1` in `package.json`.
+
+## Not yet tested
+- On a Mac or a Windows laptop. Only on Linux.
+- With real owner footage, real Hinglish speech, or iPhone HDR clips. The HDR fix in `prep_clips.py`
+  ran only in code review, not on a real HDR file.
+- Posting the file to Instagram or Facebook.
+
+## Files
+| File | What it is |
+|---|---|
+| `reel.json` | The owner's reel: shots, lines, facts, call to action, cover. The only file the owner's AI edits. |
+| `src/` | The video: `Reel.tsx` (the reel), `Cover.tsx`, `timeline.mjs` (the timing rules the check uses too). |
+| `scripts/prep_clips.py` | FFmpeg clip preparation. |
+| `scripts/transcribe.mjs` | On-laptop speech-to-text into `public/captions/index.json`. |
+| `scripts/check-reel.mjs` | The five class-2 rules, checked before the render. |
+| `scripts/stills.mjs` | Review frames. |
+| `scripts/make_test_clips.py` | Stand-in clips for the render test. |
+| `public/fonts` | Inter ExtraBold, SIL Open Font License (`Inter-OFL.txt`). |
+
+Remotion has its own licence: free for individuals and small teams, paid above that
+(remotion.dev/license).

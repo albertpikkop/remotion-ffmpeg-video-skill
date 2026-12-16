@@ -1,0 +1,30 @@
+{
+  "name": "reel-basic",
+  "version": "1.0.0",
+  "private": true,
+  "description": "A tested 9:16 reel under 30 seconds from an owner's phone clips and a short script.",
+  "scripts": {
+    "check": "node scripts/check-reel.mjs reel.json",
+    "test": "node --test scripts/test-timeline.mjs",
+    "studio": "remotion studio",
+    "stills": "node scripts/stills.mjs",
+    "render": "remotion render Reel out/reel.mp4 --props=reel.json --concurrency=2 --x264-preset=veryfast --crf=23",
+    "cover": "remotion still Cover out/cover.jpg --props=reel.json --image-format=jpeg --jpeg-quality=90",
+    "prep": "python3 scripts/prep_clips.py raw public/clips",
+    "transcribe": "node scripts/transcribe.mjs"
+  },
+  "dependencies": {
+    "@remotion/bundler": "4.0.550",
+    "@remotion/cli": "4.0.550",
+    "@remotion/install-whisper-cpp": "4.0.550",
+    "@remotion/media": "4.0.550",
+    "@remotion/renderer": "4.0.550",
+    "react": "19.2.0",
+    "react-dom": "19.2.0",
+    "remotion": "4.0.550"
+  },
+  "devDependencies": {
+    "@types/react": "19.2.0",
+    "typescript": "5.9.3"
+  }
+}

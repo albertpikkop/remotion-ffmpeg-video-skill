@@ -135,6 +135,17 @@ about the brief that nobody gave is an Assumption, written down, not a stop.
   memory, lower the concurrency; do not raise it.
 - Renders take minutes. Run them with a long timeout, and say so before starting.
 
+## The class reel template
+
+For a vertical reel under 30 seconds from the person's own phone clips (the Basic course,
+class 2), do not write a composition from scratch. Copy `template/reel-basic` (next to this
+file) into their `reel` folder, without `node_modules`, `out`, `raw` or `whisper`, and follow
+its `README.md`: prepare the clips with `scripts/prep_clips.py`, make word timings with
+`scripts/transcribe.mjs`, fill `reel.json` with their corrected lines and true facts, run
+`npm run check` until every line is `PASS`, then `npm run render` and `npm run cover`. Edit
+`reel.json`, not the code, unless they ask for a change the template cannot make. Show them
+every caption line to correct before the render.
+
 ## Stage 3: verify the file, not the exit code
 
 Run `media_audit.py <output> --decode --sha256`. `PASS` means the file decoded end to end
