@@ -11,7 +11,7 @@ code in class.
 | Class 2 rule | What the template does |
 |---|---|
 | Opening line and picture by 1.5 s | Shot 1's line is on screen, full size, from the first frame. The check fails if speaking starts after 0.4 s and tells you the `from` to set. |
-| Every word on screen, key words in colour | Word-timed captions, up to 4 words and 20 letters a page, broken at phrase ends: never across a comma, not after "a", "for", "every", "har", "apni", "hamari", and no page starting with "se", "ko", "ke liye" and the like. Pages never split a number from its word ("below numbers", "8 by 24"). On every text block, numbers and short words stay with their neighbour, lines wrap evenly, and text shrinks to fit; the check fails a line holding only a short word. A short hook, caption page, end card or cover sits on as few lines as it can (shrinking at most to 75 to 80%). Punjabi linking words ("de", "vich", "naal") and light verbs ("karna") stay with the word before them, "square yards" stays whole, and an adjective such as "achha" goes with its noun. Words in `*stars*` are yellow. The check fails a line that cannot be broken well and asks for a comma or a rewording. |
+| Every word on screen, key words in colour | Word-timed captions, up to 4 words and 20 letters a page, broken at phrase ends: never across a comma, not after "a", "for", "every", "har", "apni", "hamari", and no page starting with "se", "ko", "ke liye" and the like. Pages never split a number from its word ("Rs 500", "6 by 3"). On every text block, numbers and short words stay with their neighbour, lines wrap evenly, and text shrinks to fit; the check fails a line holding only a short word. A short hook, caption page, end card or cover sits on as few lines as it can (shrinking at most to 75 to 80%). Punjabi linking words ("de", "vich", "naal") and light verbs ("karna") stay with the word before them, "square feet" stays whole, and an adjective such as "achha" goes with its noun. Words in `*stars*` are yellow. The check fails a line that cannot be broken well and asks for a comma or a rewording. |
 | One or two fact cards | `facts` on a shot become yellow sticky notes that pop on. |
 | A change every 2 to 3 s | A cut, or a punch-in at least every 2.4 s inside a shot. The check measures it. |
 | Ends with what to do | A 2.5 s end card after the last shot: the `cta` text large on a solid background, a yellow line under it. Nothing else is on screen then. |
@@ -96,8 +96,8 @@ are the worst case for any encoder. Text stays sharp on all of them.
 1 min 37 s to check, render and verify (9.4 MB), 9 s for the cover. The run before it was stopped by the
 2 GB limit at frame 56 of 720: Chrome, the encoder and Remotion together reached 2.1 GB, counting
 Chrome's shared memory. So 2 GB is the edge for this render; an 8 GB laptop has room, and the
-concurrency advice below is the fix if a laptop runs out. The class 2 demo reel (21.9 s, real footage) was
-also stopped at frame 65 at concurrency 2 under 2 GB, then rendered at concurrency 1 in 63 s.
+concurrency advice below is the fix if a laptop runs out. A 21.9 s reel from phone footage was also stopped at frame 65 at concurrency 2 under
+2 GB, then rendered at concurrency 1 in 63 s.
 
 An owner's laptop has not been timed and may be slower. If the render runs out of memory, change `--concurrency=2` to `--concurrency=1` in `package.json`.
 

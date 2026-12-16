@@ -4,7 +4,7 @@ import {glueWords} from './timeline.mjs';
 type W = {text: string; key: boolean; start?: number; end?: number};
 
 /**
- * Words drawn in groups that never break inside ("Phase 5,", "8 by 24"), with the lines
+ * Words drawn in groups that never break inside ("Sector 7,", "6 by 3"), with the lines
  * balanced, so no short token is left alone on a line. Key words in the accent colour.
  */
 export const Words: React.FC<{words: W[]; accent: string; color?: string; isActive?: (w: W) => boolean}> = ({words, accent, color = 'white', isActive}) => (

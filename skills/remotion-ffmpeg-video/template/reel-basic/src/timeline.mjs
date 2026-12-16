@@ -118,7 +118,7 @@ export const WEAK_WORDS = new Set(('a an the and or but so to of in on at for fr
   + 'achha accha acha achcha achhi acchi achi achchi vadiya badhiya sasta sasti naya nayi rare').split(' '));
 // Words a caption page should not start with: in Hindi they close the phrase before them
 // ("rupaye se", "Sunday ko", "sample ke liye", "phone se hi").
-// Punjabi does the same with da, di, de, nu, ton, vich, naal ("24 de dimension", "market de vich"),
+// Punjabi does the same with da, di, de, nu, ton, vich, naal ("sofa de naal", "shop de vich"),
 // and a light verb belongs to the word before it ("start karna", "stitch karte hain").
 export const TAIL_WORDS = new Set(('ka ki ke ko se mein par pe tak ne liye wala wali wale waala waali waale hi bhi '
   + 'da di de nu nun ton vich naal '
@@ -129,7 +129,7 @@ export const MAX_PAGE_WORDS = 4;
 export const MAX_PAGE_CHARS = 20;
 
 const isNum = (t) => /\d/.test(t);
-// Words that finish a number phrase: "22 square yard", "8 by 24", "Rs 500", "2 BHK".
+// Words that finish a number phrase: "40 square feet", "6 by 3", "Rs 500", "2 BHK".
 const UNIT_WORDS = new Set(('by x square sq sqft yard yards yd gaj marla kanal acre feet ft foot inch meter metre km '
   + 'kg gram litre liter rupees rupaye rupee rs lakh lac crore thousand hazaar hundred sau bhk floor percent minutes '
   + 'min hours days din saal years numbers number').split(' '));
@@ -140,9 +140,9 @@ export const isShort = (t) => bare(t).length <= 3;
 function cutsNumber(last, next) {
   if (!next) return false;
   const a = bare(last), b = bare(next);
-  if (isNum(a) && (isNum(b) || UNIT_WORDS.has(b))) return true; // "22 | square yard", "8 | by 24"
+  if (isNum(a) && (isNum(b) || UNIT_WORDS.has(b))) return true; // "40 | square feet", "6 | by 3"
   if ((a === 'by' || a === 'x' || a === 'rs' || a === 'inr') && isNum(b)) return true; // "8 by | 24"
-  if (a !== 'by' && a !== 'x' && UNIT_WORDS.has(a) && UNIT_WORDS.has(b)) return true; // "22 square | yards"
+  if (a !== 'by' && a !== 'x' && UNIT_WORDS.has(a) && UNIT_WORDS.has(b)) return true; // "40 square | feet"
   return false;
 }
 
@@ -197,8 +197,8 @@ export function breaksMidPhrase(page, isFirst = false, next = null, alone = fals
 }
 
 /**
- * Words joined so a short token never stands alone on a line: "Phase 5," stays together,
- * "8 by 24" stays together, "for sale" stays together. A short linking word joins the word
+ * Words joined so a short token never stands alone on a line: "Sector 7," stays together,
+ * "6 by 3" stays together, "for sale" stays together. A short linking word joins the word
  * after it; any other short token joins the word before it (or after it when it comes first or
  * the word before ends a phrase); a number joins its unit. Returns groups of words.
  */

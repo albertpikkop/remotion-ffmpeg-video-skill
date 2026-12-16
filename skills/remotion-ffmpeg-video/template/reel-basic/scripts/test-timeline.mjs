@@ -102,33 +102,33 @@ test('a line written as said matches the transcript; a translation does not', ()
 
 test('a short token never stands alone on a line', () => {
   const g = (x) => glueWords(parseLine(x)).map((w) => w.map((y) => y.text).join(' '));
-  assert.deepEqual(g('Famous *Phase 5*,'), ['Famous', 'Phase 5,']);
-  assert.ok(g('*8* by *24* di dimension,')[0].startsWith('8 by 24'));
-  const hook = layoutBlock('Famous *Phase 5*,', TEXT_BOXES.hook);
+  assert.deepEqual(g('Visit *Sector 7*,'), ['Visit', 'Sector 7,']);
+  assert.ok(g('*6* by *3* da sofa,')[0].startsWith('6 by 3'));
+  const hook = layoutBlock('Visit *Sector 7*,', TEXT_BOXES.hook);
   assert.deepEqual(hook.lone, []);
-  assert.ok(hook.lines.every((l) => l !== '5,'));
-  const sub = layoutBlock('Phase 5 market booth for sale', TEXT_BOXES.sub);
+  assert.ok(hook.lines.every((l) => l !== '7,'));
+  const sub = layoutBlock('Sector 7 shop, free fabric sample', TEXT_BOXES.sub);
   assert.equal(sub.lines.length, 1);
 });
 
 test('caption pages keep number phrases whole', () => {
   const pages = (line, s = 4) => captionPages(wordTimings({seconds: s, line}, null), s).map((p) => p.words.map((w) => w.text).join(' '));
-  assert.ok(!pages('Toh please follow my Instagram channel and do contact my below numbers for more information.', 4.8).includes('my below'));
-  assert.ok(pages('*22* square yard, bahut achha *booth* hai,')[0].startsWith('22 square'));
-  assert.ok(pages('*8* by *24* di dimension,')[0].startsWith('8 by 24'));
-  assert.equal(breaksMidPhrase({words: [{text: 'Price'}, {text: '22'}]}, true, {text: 'square'}), true);
+  assert.ok(!pages('Toh aaj hi message karo and do save my below numbers for any order.', 4.8).includes('my below'));
+  assert.ok(pages('*40* square feet, bahut achha *fabric* hai,')[0].startsWith('40 square'));
+  assert.ok(pages('*6* by *3* da sofa,')[0].startsWith('6 by 3'));
+  assert.equal(breaksMidPhrase({words: [{text: 'Price'}, {text: '40'}]}, true, {text: 'square'}), true);
   assert.equal(breaksMidPhrase({words: [{text: 'my'}, {text: 'below'}]}, true, {text: 'numbers'}), true);
 });
 
 test('a short hook sits on one line', () => {
-  assert.equal(layoutBlock('Famous *Phase 5*', TEXT_BOXES.hook).lines.length, 1);
+  assert.equal(layoutBlock('Visit *Sector 7*', TEXT_BOXES.hook).lines.length, 1);
   assert.ok(layoutBlock('Sofa covers stitched to your size in Kharar', TEXT_BOXES.hook).lines.length > 1);
 });
 
 test('Punjabi postpositions and unit pairs stay with their phrase', () => {
   const pages = (line, s = 4) => captionPages(wordTimings({seconds: s, line}, null), s).map((p) => p.words.map((w) => w.text).join(' '));
-  assert.ok(pages('*22 square yards* de bahut achha booth aaya, *sale* te lehi.', 4.3).every((p) => !p.endsWith('square')));
-  assert.ok(pages('*8* by *24* de dimension de naal,', 3.9).every((p) => !/^(de|naal)\b/.test(p)));
-  assert.equal(breaksMidPhrase({words: [{text: 'busy'}, {text: 'market'}]}, false, null).toString(), 'false');
+  assert.ok(pages('*40 square feet* de bahut achhe cover bane, *ghar* te lagde.', 4.3).every((p) => !p.endsWith('square')));
+  assert.ok(pages('*6* by *3* de sofa de naal,', 3.9).every((p) => !/^(de|naal)\b/.test(p)));
+  assert.equal(breaksMidPhrase({words: [{text: 'busy'}, {text: 'shop'}]}, false, null).toString(), 'false');
   assert.equal(breaksMidPhrase({words: [{text: 'de'}, {text: 'vich.'}]}, false, null), true);
 });

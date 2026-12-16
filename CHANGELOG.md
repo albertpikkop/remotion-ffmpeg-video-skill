@@ -26,15 +26,15 @@
   on har, apni, hamari; none starts with se, ko, ke liye), up to 20 letters. Stars may hold several
   words.
 - After the real-footage preview: on-screen text never leaves a short word or number alone on a
-  line. Numbers stay with their word ("Phase 5,", "in 5 days"), short linking words go with the
+  line. Numbers stay with their word ("Sector 7,", "in 5 days"), short linking words go with the
   next word, lines wrap evenly, and text shrinks to fit its box (down to 70%). The end-card line
-  fits one line. Caption pages never split a number phrase ("my below numbers"). The check fails
+  fits one line. Caption pages never split a number phrase ("Rs 500", "2 BHK"). The check fails
   a line holding only a short word, and any text block that does not fit.
 - Measured on Linux, limited to 2 GB and 4 threads: 24 seconds rendered in 1 minute 53 seconds.
   Not yet tried on a Mac, on Windows, or with real owner footage.
-- After the class 2 demo on a real clip: a short hook, caption page, end card or cover takes as
+- A short hook, caption page, end card or cover takes as
   few lines as it can (down to 75 to 80% size). Punjabi linking words (de, vich, naal) and light
-  verbs (karna) stay with the word before them, "square yards" stays whole, and an adjective such
+  verbs (karna) stay with the word before them, "square feet" stays whole, and an adjective such
   as achha goes with its noun.
 - After the safety review: the owner's files are never replaced. `npm run smoke` is the render test
   and runs in its own `smoke-test/<date>-<time>` folder; the test clip maker refuses `raw` and any
