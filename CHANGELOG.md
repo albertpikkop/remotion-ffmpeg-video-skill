@@ -17,6 +17,14 @@
   labels are a test-mode overlay (`"guide": true`), never in the clips. Caption pages break at
   phrase ends, with a check rule. The render is H.264 CRF 21 capped at 4 Mbit/s, AAC 128k,
   faststart, checked by `verify-render.mjs` (under 15 MB); the 24 s sample is 8.6 MB, was 70 MB.
+- After the Hinglish check: speech-to-text defaults to Hinglish in Roman letters (model small,
+  English language setting, a Roman Hinglish example prompt); `--english` for English-only
+  speakers; `--hi` removed (it gave Devanagari or Urdu script). On 3 synthetic Hinglish clips: 75%
+  of words exact, 88% close, against 24% for the old default. `npm run lines` puts what was heard
+  next to each line for the owner's AI to correct; the check fails a line that does not match the
+  speech, such as an English translation. Caption pages keep Hindi phrases together (no page ends
+  on har, apni, hamari; none starts with se, ko, ke liye), up to 20 letters. Stars may hold several
+  words.
 - Measured on Linux, limited to 2 GB and 4 threads: 24 seconds rendered in 1 minute 53 seconds.
   Not yet tried on a Mac, on Windows, or with real owner footage.
 

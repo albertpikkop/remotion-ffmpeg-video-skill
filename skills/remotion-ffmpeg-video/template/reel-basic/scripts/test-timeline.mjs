@@ -1,7 +1,7 @@
 // Unit tests for the timing rules: node --test scripts/test-timeline.mjs
 import assert from 'node:assert/strict';
 import {test} from 'node:test';
-import {breaksMidPhrase, buildTimeline, captionPages, changeMoments, overlaps, parseLine, punchTimes, textLayers, wordTimings} from '../src/timeline.mjs';
+import {breaksMidPhrase, buildTimeline, captionPages, changeMoments, heardShare, overlaps, parseLine, punchTimes, sounds, textLayers, wordTimings} from '../src/timeline.mjs';
 
 const reel = {
   shots: [
@@ -54,7 +54,7 @@ test('a corrected line with a different word count is spread over the spoken spa
   assert.equal(+w[3].end.toFixed(2), 2.5);
 });
 
-test('caption pages hold at most 3 words and cover the shot', () => {
+test('caption pages hold at most 4 words and cover the shot', () => {
   const words = wordTimings(reel.shots[2], null);
   const pages = captionPages(words, 7.7);
   assert.ok(pages.every((p) => p.words.length <= 4));
@@ -77,4 +77,25 @@ test('nothing overlaps the end card; a fact card on the hook shot is caught', ()
   assert.ok(clash.some(([a, b]) => a.name === 'hook' && b.name.includes('fact card 2')));
   const ends = textLayers(reel).filter((l) => l.name !== 'end card').every((l) => l.to <= buildTimeline(reel).ctaStart / 30 + 1e-9);
   assert.ok(ends);
+});
+
+test('Hinglish captions keep Hindi phrases together', () => {
+  const pages = (line) => captionPages(wordTimings({seconds: 4, line}, null), 4).map((p) => p.words.map((w) => w.text).join(' '));
+  assert.deepEqual(pages('Hum har cover aapke *size* ka *stitch* karte hain.'), ['Hum har cover', 'aapke size ka', 'stitch karte hain.']);
+  assert.deepEqual(pages('Is weekend hamari *free class* join karo.'), ['Is weekend', 'hamari free class', 'join karo.']);
+  assert.deepEqual(pages('aur Sunday ko special *menu* milta hai.'), ['aur Sunday ko', 'special menu', 'milta hai.']);
+  // A page may not start with a word that closes the phrase before it.
+  assert.equal(breaksMidPhrase({words: [{text: 'se'}, {text: 'start'}, {text: 'hota'}]}), true);
+  assert.equal(breaksMidPhrase({words: [{text: 'apni'}]}, true), true);
+});
+
+test('stars may hold several words', () => {
+  assert.deepEqual(parseLine('hamari *free class* join').map((w) => w.key), [false, true, true, false]);
+});
+
+test('a line written as said matches the transcript; a translation does not', () => {
+  const heard = 'hum har kabar aapke size ka stitch karthe hain.'.split(' ');
+  assert.ok(heardShare('Hum har cover aapke *size* ka *stitch* karte hain.', heard) >= 0.5);
+  assert.ok(heardShare('We *stitch* every cover to your *size*.', heard) < 0.5);
+  assert.equal(sounds('karthe'), sounds('karte'));
 });

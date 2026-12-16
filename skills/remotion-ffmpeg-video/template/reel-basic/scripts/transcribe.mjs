@@ -1,11 +1,18 @@
-// On-laptop speech-to-text for the captions. Nothing is uploaded.
-//   node scripts/transcribe.mjs            (every clip in public/clips, English and Hinglish)
-//   node scripts/transcribe.mjs --hi       (Hindi: words come out in Devanagari)
-//   node scripts/transcribe.mjs 3a.mp4     (only the clips named; the others are kept)
-// First run downloads whisper.cpp and the "base" model (about 150 MB) into ./whisper.
-// Writes public/captions/index.json with each word's time per clip, then prints each clip's words
-// so the owner can correct them into the "line" of that shot in reel.json. The corrected
-// line is what shows on screen; the file only gives the timing.
+// On-laptop speech-to-text for caption timing. Nothing is uploaded.
+//   node scripts/transcribe.mjs             Hinglish (the default): Hindi and English words, in Roman letters
+//   node scripts/transcribe.mjs --english   plain English speech
+//   node scripts/transcribe.mjs 3a.mp4      only the clips named; the others are kept
+// First run downloads whisper.cpp and the "small" model (about 490 MB) into ./whisper.
+// Writes public/captions/index.json with each word's time per clip and prints what it heard.
+// Next step: `node scripts/heard-lines.mjs` puts what was heard next to each shot's line in
+// reel.json, for the owner's AI to correct. The corrected line is what shows on screen; the
+// file only gives the timing.
+//
+// Why these settings (tested 16 Dec 2026 on 3 Hinglish clips, 114 words): asking whisper for
+// English with a Roman Hinglish example sentence as the prompt keeps the Hindi words and writes
+// them in Roman letters. Without the prompt it translates them into English; asking for Hindi
+// gives Devanagari or Urdu script, which the template's font cannot draw. Model "small" got
+// about 4 words in 5 exactly right; "base" about half.
 import {execFileSync} from 'node:child_process';
 import {existsSync, mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync} from 'node:fs';
 import {join, resolve} from 'node:path';
@@ -13,8 +20,14 @@ import {downloadWhisperModel, installWhisperCpp, toCaptions, transcribe} from '@
 
 // 1.5.5: builds with plain make on a Mac (no cmake), and Remotion hosts a ready Windows build.
 const VERSION = '1.5.5';
-const MODEL = 'base';
-const language = process.argv.includes('--hi') ? 'hi' : 'en';
+const MODEL = 'small';
+const ENGLISH = process.argv.includes('--english');
+// An example of how the owner speaks, in the spelling we want back.
+const HINGLISH_PROMPT = 'Haan toh dekhiye, aaj main aapko apne kaam ke baare mein batata hoon. Yeh bahut accha hai.';
+if (process.argv.includes('--hi')) {
+  console.error('--hi is gone: it gave Devanagari or Urdu script. The default now writes Hindi in Roman letters.');
+  process.exit(1);
+}
 const whisperPath = resolve('whisper');
 const clipsDir = resolve('public/clips');
 const outDir = resolve('public/captions');
@@ -38,7 +51,8 @@ for (const clip of clips) {
   const t0 = Date.now();
   const {transcription} = await transcribe({
     inputPath: wav, whisperPath, whisperCppVersion: VERSION, model: MODEL,
-    tokenLevelTimestamps: true, splitOnWord: true, language, printOutput: false,
+    tokenLevelTimestamps: true, splitOnWord: true, language: 'en', printOutput: false,
+    additionalArgs: ENGLISH ? [] : ['--prompt', HINGLISH_PROMPT],
   });
   rmSync(wav);
   const {captions} = toCaptions({whisperCppOutput: {transcription}});
@@ -60,5 +74,6 @@ for (const clip of clips) {
   console.log(`${clip} (${((Date.now() - t0) / 1000).toFixed(1)} s): ${words.map((w) => w.text).join(' ') || '[no speech heard]'}`);
 }
 writeFileSync(indexFile, JSON.stringify(all, null, 1) + '\n');
-console.log(`\nWord timings are in ${indexFile}. Now correct each line in reel.json; mark 1 or 2 key words with *stars*.`);
+console.log(`\nMode: ${ENGLISH ? 'English' : 'Hinglish (Roman letters)'}. Word timings are in ${indexFile}.`);
+console.log('Next: node scripts/heard-lines.mjs, then correct each line in reel.json.');
 if (!existsSync('reel.json')) console.log('There is no reel.json here yet: copy reel.json from the template first.');

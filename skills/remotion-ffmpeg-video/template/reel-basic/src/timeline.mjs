@@ -23,12 +23,20 @@ export const LAYOUT = {
   cta: {top: 0, bottom: HEIGHT},
 };
 
-/** "Sofa covers in *Kharar*?" -> [{text:"Sofa"...}, {text:"Kharar?", key:true}] */
+/**
+ * "Sofa covers in *Kharar*?" -> [{text:"Sofa"...}, {text:"Kharar?", key:true}]
+ * Stars may hold several words: "*free class*" marks both.
+ */
 export function parseLine(line) {
   const words = [];
+  let inStar = false;
   for (const raw of String(line || '').trim().split(/\s+/)) {
     if (!raw) continue;
-    const key = /\*[^*]+\*/.test(raw);
+    const stars = (raw.match(/\*/g) || []).length;
+    const opens = raw.startsWith('*') || /^[("']\*/.test(raw);
+    const key = inStar || stars > 0;
+    if (opens && stars % 2 === 1) inStar = true;
+    else if (inStar && stars % 2 === 1) inStar = false;
     words.push({text: raw.replace(/\*/g, ''), key});
   }
   return words;
@@ -99,14 +107,21 @@ export function wordTimings(shot, transcript) {
   });
 }
 
-// Words a caption page should not end on: the phrase goes on after them.
+// Words a caption page should not end on: the phrase goes on after them. English, and the
+// Hindi words that lead into a noun ("har cover", "apni shop", "hamari class").
 export const WEAK_WORDS = new Set(('a an the and or but so to of in on at for from with by as into onto than '
   + 'our your my his her their its this that these those every each some any no very per '
-  + 'is are was were be will can do does we you i it they he she aur ya ke ki ka').split(' '));
-const bare = (t) => t.toLowerCase().replace(/[^\p{L}\p{N}']/gu, '');
-const endsPhrase = (t) => /[.,!?;:]["')]*$/.test(t);
+  + 'is are was were be will can do does we you i it they he she '
+  + 'free new fresh special daily weekly monthly extra full first same '
+  + 'aur ya ki har apna apni apne aapka aapki aapke hamara hamari hamare mera meri mere tera teri tere '
+  + 'sirf kuch bahut koi kya jo jab agar yeh ye woh wo').split(' '));
+// Words a caption page should not start with: in Hindi they close the phrase before them
+// ("rupaye se", "Sunday ko", "sample ke liye", "phone se hi").
+export const TAIL_WORDS = new Set('ka ki ke ko se mein par pe tak ne liye wala wali wale waala waali waale hi bhi'.split(' '));
+const bare = (t) => t.toLowerCase().replace(/[^\p{L}\p{M}\p{N}']/gu, '');
+const endsPhrase = (t) => /[.,!?;:\u0964]["')]*$/.test(t);
 export const MAX_PAGE_WORDS = 4;
-export const MAX_PAGE_CHARS = 18;
+export const MAX_PAGE_CHARS = 20;
 
 /** Cost of one caption page; lower is better. */
 function pageCost(words) {
@@ -117,12 +132,13 @@ function pageCost(words) {
   const last = words[words.length - 1].text;
   let cost = 1;
   if (!endsPhrase(last) && WEAK_WORDS.has(bare(last))) cost += 20;
+  if (TAIL_WORDS.has(bare(words[0].text))) cost += 20;
   if (words.length === 1) cost += 2;
   return cost;
 }
 
 /**
- * Group timed words into caption pages of up to 4 words and 18 characters, broken at phrase
+ * Group timed words into caption pages of up to 4 words and 20 characters, broken at phrase
  * ends: never across a comma or full stop, and not after "a", "for", "every" and the like.
  */
 export function captionPages(timed, len) {
@@ -147,9 +163,58 @@ export function captionPages(timed, len) {
 }
 
 /** True when a page ends mid-phrase: on a weak word, or with a phrase end inside it. */
-export function breaksMidPhrase(page) {
+export function breaksMidPhrase(page, isFirst = false) {
   const last = page.words[page.words.length - 1].text;
-  return page.words.slice(0, -1).some((w) => endsPhrase(w.text)) || (!endsPhrase(last) && WEAK_WORDS.has(bare(last)));
+  return page.words.slice(0, -1).some((w) => endsPhrase(w.text))
+    || (!endsPhrase(last) && WEAK_WORDS.has(bare(last)))
+    || (!isFirst && TAIL_WORDS.has(bare(page.words[0].text)));
+}
+
+/** Spelling-blind form of a Roman Hinglish word: karthe = karte, bahot = bahut, aap = ap. */
+export function sounds(word) {
+  return bare(word)
+    .replace(/([bcdfgjklmnpqrstvwxyz])h/g, '$1')
+    .replace(/w/g, 'v').replace(/z/g, 'j').replace(/q/g, 'k')
+    .replace(/ee|ii/g, 'i').replace(/oo|uu/g, 'u').replace(/aa/g, 'a')
+    .replace(/o(?=[^aeiu]|$)/g, 'u')
+    .replace(/(.)\1+/g, '$1')
+    .replace(/n(?=[^aeiou]|$)/g, '');
+}
+
+/**
+ * Words whisper heard inside one shot (by each word's middle), in clip order. `pad` widens the
+ * shot on both sides: whisper's word times can be 0.3 s off, so the match check uses 0.3.
+ */
+export function heardInShot(shot, transcript, pad = 0) {
+  const from = Number(shot.from || 0);
+  const len = Number(shot.seconds);
+  return (transcript || []).filter((c) => {
+    const mid = (c.startMs + c.endMs) / 2000 - from;
+    return mid >= -pad && mid < len + pad;
+  }).map((c) => String(c.text).trim()).filter(Boolean);
+}
+
+function editDistance(a, b) {
+  const d = Array.from({length: a.length + 1}, (_, i) => [i, ...new Array(b.length).fill(0)]);
+  for (let j = 1; j <= b.length; j++) d[0][j] = j;
+  for (let i = 1; i <= a.length; i++)
+    for (let j = 1; j <= b.length; j++)
+      d[i][j] = Math.min(d[i - 1][j] + 1, d[i][j - 1] + 1, d[i - 1][j - 1] + (a[i - 1] === b[j - 1] ? 0 : 1));
+  return d[a.length][b.length];
+}
+const alike = (a, b) => a === b || (Math.min(a.length, b.length) >= 3 && editDistance(a, b) <= 1);
+
+/** Share of the line's words that were heard (same sound, any spelling). 1 when nothing was heard. */
+export function heardShare(line, heard) {
+  const words = parseLine(line).map((w) => sounds(w.text)).filter(Boolean);
+  if (!words.length || !heard.length) return 1;
+  const pool = heard.map(sounds);
+  let hit = 0;
+  for (const w of words) {
+    const i = pool.findIndex((h) => alike(w, h));
+    if (i >= 0) { hit++; pool.splice(i, 1); }
+  }
+  return hit / words.length;
 }
 
 /**

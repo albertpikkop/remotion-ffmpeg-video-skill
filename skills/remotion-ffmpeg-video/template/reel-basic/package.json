@@ -12,7 +12,8 @@
     "cover": "remotion still Cover out/cover.jpg --props=reel.json --image-format=jpeg --jpeg-quality=90",
     "prep": "python3 scripts/prep_clips.py raw public/clips",
     "transcribe": "node scripts/transcribe.mjs",
-    "verify": "node scripts/verify-render.mjs out/reel.mp4"
+    "verify": "node scripts/verify-render.mjs out/reel.mp4",
+    "lines": "node scripts/heard-lines.mjs"
   },
   "dependencies": {
     "@remotion/bundler": "4.0.550",

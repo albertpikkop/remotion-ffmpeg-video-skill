@@ -141,7 +141,9 @@ For a vertical reel under 30 seconds from the person's own phone clips (the Basi
 class 2), do not write a composition from scratch. Copy `template/reel-basic` (next to this
 file) into their `reel` folder, without `node_modules`, `out`, `raw` or `whisper`, and follow
 its `README.md`: prepare the clips with `scripts/prep_clips.py`, make word timings with
-`scripts/transcribe.mjs`, fill `reel.json` with their corrected lines and true facts, run
+`scripts/transcribe.mjs` (Hinglish in Roman letters by default; `--english` for English-only
+speakers), run `npm run lines` and correct every `line` to the words as said, in Roman letters,
+never translated, fill `reel.json` with true facts, run
 `npm run check` until every line is `PASS`, then `npm run render` (it ends with a size and
 format check: under 15 MB, faststart) and `npm run cover`. Never leave `"guide": true` on. Edit
 `reel.json`, not the code, unless they ask for a change the template cannot make. Show them

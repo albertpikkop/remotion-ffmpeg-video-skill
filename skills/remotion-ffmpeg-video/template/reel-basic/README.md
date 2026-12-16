@@ -11,7 +11,7 @@ code in class.
 | Class 2 rule | What the template does |
 |---|---|
 | Opening line and picture by 1.5 s | Shot 1's line is on screen, full size, from the first frame. The check fails if speaking starts after 0.4 s and tells you the `from` to set. |
-| Every word on screen, key words in colour | Word-timed captions, up to 4 words and 18 letters a page, broken at phrase ends (never after "a", "for", "every", never across a comma). Words in `*stars*` are yellow. The check fails a line that cannot be broken well and asks for a comma or a rewording. |
+| Every word on screen, key words in colour | Word-timed captions, up to 4 words and 20 letters a page, broken at phrase ends: never across a comma, not after "a", "for", "every", "har", "apni", "hamari", and no page starting with "se", "ko", "ke liye" and the like. Words in `*stars*` are yellow. The check fails a line that cannot be broken well and asks for a comma or a rewording. |
 | One or two fact cards | `facts` on a shot become yellow sticky notes that pop on. |
 | A change every 2 to 3 s | A cut, or a punch-in at least every 2.4 s inside a shot. The check measures it. |
 | Ends with what to do | A 2.5 s end card after the last shot: the `cta` text large on a solid background, a yellow line under it. Nothing else is on screen then. |
@@ -29,7 +29,7 @@ Needs Node, FFmpeg and Python 3 (facilitator sheet, steps 2 and 6).
 1. Copy this folder to `my-business/reel`. Leave out `node_modules`, `out`, `raw` and `whisper` if they are there.
 2. In `my-business/reel`: `npm install`, then `npx remotion browser ensure` (downloads about 100 MB).
 3. Speech-to-text, first run: `node scripts/transcribe.mjs` downloads and builds whisper.cpp and a
-   150 MB model into `reel/whisper`. On a Mac it needs Apple's command line tools (`xcode-select --install`)
+   490 MB model ("small") into `reel/whisper`. On a Mac it needs Apple's command line tools (`xcode-select --install`)
    and `git`. Windows gets a ready-made build.
 4. Render test with no footage: `python3 scripts/make_test_clips.py` (Windows: `py -3 scripts\make_test_clips.py`),
    then steps 2, 5 and 7 below. Write down the render minutes. Then delete the `raw` folder and
@@ -40,14 +40,21 @@ Needs Node, FFmpeg and Python 3 (facilitator sheet, steps 2 and 6).
 2. Prepare them: `python3 scripts/prep_clips.py raw public/clips` (Windows: `py -3 scripts\prep_clips.py raw public\clips`).
    It makes every clip 1080 by 1920, 30 fps, upright, normal colour, removes location data, and
    says if a clip was landscape. The originals are not changed.
-3. Captions: `node scripts/transcribe.mjs` (add `--hi` for Hindi in Devanagari). It prints what it heard per clip.
-4. Fill `reel.json`: per shot the clip, `seconds`, the corrected `line` with 1 or 2 `*key*` words, `facts`
-   on the fact shot, then `cta` and `cover`. **The owner reads and corrects every line here.** The line
-   is what shows; the speech-to-text only gives the timing.
-5. `npm run check`. Fix every `FAIL` it prints, then run it again.
-6. Optional: `npm run stills` writes review frames to `out/stills` in about 1.5 minutes.
-7. `npm run render` writes `out/reel.mp4` and checks it can be posted. `npm run cover` writes `out/cover.jpg`.
-8. Check the file with the skill's audit: `python3 "<skill folder>/scripts/media_audit.py" out/reel.mp4 --decode --sha256`.
+3. Captions: `node scripts/transcribe.mjs`. The default is **Hinglish**: Hindi and English words, written in
+   Roman letters (`Hum har cover aapke size ka stitch karte hain`). For an owner who speaks only English,
+   add `--english`. Hindi in Devanagari is not offered: the template's font cannot draw it.
+4. Fill `reel.json`: per shot the clip, `from`, `seconds`, `facts` on the fact shot, then `cta` and `cover`.
+5. **Fix the lines** (about 10 minutes): `npm run lines` writes what was heard next to each shot as `heard`
+   (an empty `line` gets it as a first draft). The owner's AI then corrects every `line`: the words exactly
+   as the owner said them, in Roman letters, never translated into English; names, prices and places
+   fixed; 1 or 2 `*key*` words. The owner reads each line. The line is what shows; the speech-to-text only
+   gives the timing. The check fails a line that does not match the speech (for example an English
+   translation); if the owner confirms such a line is right, add `"said": true` to that shot.
+   Keep a Hinglish hook to 3 or 4 words: six took 2.3 to 2.7 s to say and failed the 1.5 s rule.
+6. `npm run check`. Fix every `FAIL` it prints, then run it again.
+7. Optional: `npm run stills` writes review frames to `out/stills` in about 1.5 minutes.
+8. `npm run render` writes `out/reel.mp4` and checks it can be posted. `npm run cover` writes `out/cover.jpg`.
+9. Check the file with the skill's audit: `python3 "<skill folder>/scripts/media_audit.py" out/reel.mp4 --decode --sha256`.
    Then the owner plays it to the end.
 
 Every change after the render means another render: collect the changes into one message.
@@ -66,8 +73,8 @@ from a fresh copy of these files.
 | Review stills, 11 frames | 27 s to 1 min 30 s | 0.6 GB |
 | **Render 24 s** | **1 min 53 s** for the kept sample (8.6 MB); 1 min 36 s to 3 min 6 s over earlier runs; the first run after install is the slowest | 1.1 to 1.3 GB |
 | Cover | 17 to 33 s | 0.7 GB |
-| Speech-to-text, first run (build whisper.cpp, 150 MB model) | 6 min | under 2 GB |
-| Speech-to-text after that | 4 s for 11 s of speech | |
+| Speech-to-text, first run (build whisper.cpp, then the 490 MB small model) | about 6 min plus the download | under 2 GB |
+| Speech-to-text after that, Hinglish mode | 8 to 30 s per 15 s clip (machine at load 30) | 1.0 GB |
 
 The kept sample was rendered while other jobs kept the machine at a load of 35 to 39.
 Quality against a near-lossless render of the same reel (SSIM, 1.0 is identical): 0.94 overall,
@@ -81,8 +88,11 @@ An owner's laptop has not been timed and may be slower. If the render runs out o
 
 ## Not yet tested
 - On a Mac or a Windows laptop. Only on Linux.
-- With real owner footage, Hinglish or Hindi speech, or iPhone HDR clips. Speech-to-text was tried only
-  on whisper.cpp's English sample (correct words and times) and on test tones (it heard no words). The HDR fix in `prep_clips.py`
+- With real owner footage or real human Hinglish speech, or iPhone HDR clips. Speech-to-text was tried on
+  3 synthetic Hinglish clips (two Piper voices, 15 sentences, 114 words): the default mode got 75% of words
+  spelled exactly and 88% close (karthe for karte); the old default, which translated into English, got
+  24% on the same scoring. Real speech from a phone, with shop noise, will be worse. English mode and the
+  default both wrote whisper.cpp's English sample word for word. Also tried on test tones (no words heard). The HDR fix in `prep_clips.py`
   ran only in code review, not on a real HDR file.
 - Posting the file to Instagram or Facebook.
 
@@ -92,7 +102,8 @@ An owner's laptop has not been timed and may be slower. If the render runs out o
 | `reel.json` | The owner's reel: shots, lines, facts, call to action, cover. The only file the owner's AI edits. |
 | `src/` | The video: `Reel.tsx` (the reel), `Cover.tsx`, `timeline.mjs` (the timing rules the check uses too). |
 | `scripts/prep_clips.py` | FFmpeg clip preparation. |
-| `scripts/transcribe.mjs` | On-laptop speech-to-text into `public/captions/index.json`. |
+| `scripts/transcribe.mjs` | On-laptop speech-to-text into `public/captions/index.json` (Hinglish by default, `--english`). |
+| `scripts/heard-lines.mjs` | `npm run lines`: what was heard, next to each line in `reel.json`. |
 | `scripts/check-reel.mjs` | The five class-2 rules, checked before the render. |
 | `scripts/stills.mjs` | Review frames. |
 | `scripts/verify-render.mjs` | After the render: size, format, faststart. |

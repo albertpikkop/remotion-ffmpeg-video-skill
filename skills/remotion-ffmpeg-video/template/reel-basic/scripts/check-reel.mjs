@@ -6,7 +6,7 @@ import {existsSync, readFileSync} from 'node:fs';
 import {dirname, join, resolve} from 'node:path';
 import {
   FPS, HOOK_SECONDS, MAX_GAP_SECONDS, MAX_SECONDS, breaksMidPhrase, buildTimeline, captionPages, changeMoments,
-  overlaps, parseLine, plainText, textLayers, wordTimings,
+  heardInShot, heardShare, overlaps, parseLine, plainText, textLayers, wordTimings,
 } from '../src/timeline.mjs';
 
 const file = resolve(process.argv[2] || 'reel.json');
@@ -49,10 +49,19 @@ shots.forEach((s, i) => {
   check(keys >= 1 && keys <= 2, `Shot ${i + 1} has 1 or 2 key words in *stars*`, `${keys} marked`);
   const perSecond = words.length / s.seconds;
   check(perSecond <= 4, `Shot ${i + 1} captions readable (at most 4 words a second)`, `${perSecond.toFixed(1)} a second`);
+  const heard = heardInShot(s, transcripts[s.clip], 0.3);
+  if (heard.length) {
+    const share = heardShare(s.line, heard);
+    const ok = share >= 0.5 || s.said === true;
+    check(ok, `Shot ${i + 1} line is what was said`, share >= 0.5
+      ? `${Math.round(share * 100)}% of its words heard`
+      : s.said === true ? `${Math.round(share * 100)}% heard; the owner confirmed it ("said": true)`
+      : `only ${Math.round(share * 100)}% of its words were heard. Heard: "${heard.join(' ')}". Write the words as said, in Roman letters, not a translation. If the owner confirms the line is right, add "said": true to this shot`);
+  }
   if (i > 0 && words.length) {
     const t = timed[i];
     const pages = captionPages(wordTimings(t, transcripts[s.clip]), t.frames / FPS);
-    const bad = pages.filter(breaksMidPhrase).map((p) => `"${p.words.map((w) => w.text).join(' ')}"`);
+    const bad = pages.filter((p, k) => breaksMidPhrase(p, k === 0)).map((p) => `"${p.words.map((w) => w.text).join(' ')}"`);
     check(!bad.length, `Shot ${i + 1} captions break at phrase ends`,
       bad.length ? `${bad.join(', ')} ends mid-phrase; reword the line or add a comma` : pages.map((p) => p.words.map((w) => w.text).join(' ')).join(' | '));
   }

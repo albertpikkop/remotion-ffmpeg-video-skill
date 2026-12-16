@@ -7,6 +7,10 @@ export type Shot = {
   seconds: number;
   /** What is said in this shot. Wrap key words in stars: *Kharar*. */
   line: string;
+  /** What speech-to-text heard (scripts/heard-lines.mjs). Reference only; never shown. */
+  heard?: string;
+  /** The owner confirmed the line is what they said, when speech-to-text heard it differently. */
+  said?: boolean;
   /** One or two short, true facts shown as sticky notes on this shot. */
   facts?: string[];
 };
