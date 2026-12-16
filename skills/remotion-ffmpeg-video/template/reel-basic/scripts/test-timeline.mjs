@@ -68,6 +68,7 @@ test('captions break at phrase ends, not after "every" or "for a"', () => {
   assert.deepEqual(pages('Message us on WhatsApp for a *free* sample.'), ['Message us', 'on WhatsApp', 'for a free sample.']);
   assert.deepEqual(pages('Fresh daily, delivered free.'), ['Fresh daily,', 'delivered free.']);
   assert.equal(breaksMidPhrase({words: [{text: 'WhatsApp'}, {text: 'for'}, {text: 'a'}]}), true);
+  assert.equal(breaksMidPhrase({words: [{text: 'all'}, {text: 'my'}, {text: 'social'}]}), true);
 });
 
 test('nothing overlaps the end card; a fact card on the hook shot is caught', () => {

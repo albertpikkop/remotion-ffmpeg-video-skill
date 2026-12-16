@@ -59,6 +59,8 @@
   candidate name; promotion holds a lock and replaces the reel in one rename, so a failed
   replacement leaves the current file in place. The cover runs the reel check first. Both the
   reel and the cover are decoded in full before they are kept. Windows needs an x64 laptop.
+- Captions no longer end a page on "social", "digital", "online" or "local", so "social
+  media" stays on one page.
 
 ## v0.3.0, 4 September 2026
 

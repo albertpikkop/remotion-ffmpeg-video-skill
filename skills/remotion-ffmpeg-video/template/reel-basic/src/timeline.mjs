@@ -115,7 +115,8 @@ export const WEAK_WORDS = new Set(('a an the and or but so to of in on at for fr
   + 'free new fresh special daily weekly monthly extra full first same busy below above rs inr '
   + 'aur ya ki har apna apni apne aapka aapki aapke hamara hamari hamare mera meri mere tera teri tere '
   + 'sirf kuch bahut koi kya jo jab agar yeh ye woh wo '
-  + 'achha accha acha achcha achhi acchi achi achchi vadiya badhiya sasta sasti naya nayi rare').split(' '));
+  + 'achha accha acha achcha achhi acchi achi achchi vadiya badhiya sasta sasti naya nayi rare '
+  + 'social digital online local').split(' '));
 // Words a caption page should not start with: in Hindi they close the phrase before them
 // ("rupaye se", "Sunday ko", "sample ke liye", "phone se hi").
 // Punjabi does the same with da, di, de, nu, ton, vich, naal ("sofa de naal", "shop de vich"),
