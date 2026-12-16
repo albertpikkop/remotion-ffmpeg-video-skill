@@ -3,9 +3,11 @@
 #   scripts/release.sh 0.3.0 "one line on what changed"
 #   scripts/release.sh --check        only package the last commit and check it; changes nothing
 # The package is made from committed files only (git archive), never from the working folder,
-# so footage, renders, recordings and transcripts in a used template cannot get in. It refuses:
+# so footage, renders, recordings and transcripts in a used template cannot get in. It refuses
 # a tree with uncommitted or untracked files, a changelog without the section, an em or en
-# dash, and a package holding any WAV, clip, render, or a caption index that is not empty.
+# dash, and any package that fails scripts/check_package.py (an allowlist: pinned sample assets,
+# code and documents, and the template's JSON, checked). The archive is built in a temp folder
+# and reaches dist/ only after that check passes.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 CHECK=0
@@ -20,27 +22,18 @@ if [ "$CHECK" = 0 ]; then
 fi
 git grep -q -E "—|–" -- skills/remotion-ffmpeg-video CHANGELOG.md && { echo "em or en dash found in the skill; the method bans them"; exit 1; }
 
-package() { # $1 = zip path; the skill folder at HEAD, without evals
-  rm -f "$1"
-  git archive --format=zip -o "$1" HEAD:skills -- remotion-ffmpeg-video ':(exclude)remotion-ffmpeg-video/evals'
-  python3 - "$1" <<'PY'
-import json, sys, zipfile
-z = zipfile.ZipFile(sys.argv[1]); names = z.namelist(); bad = []
-T = "remotion-ffmpeg-video/template/reel-basic/"
-for n in names:
-    low = n.lower()
-    if low.endswith(".wav"): bad.append(f"{n}: a sound recording")
-    if any(n.startswith(T + d) for d in ("raw/", "out/", "smoke-test/", "whisper/", "node_modules/")): bad.append(f"{n}: a working folder")
-    if n.startswith(T + "public/clips/") and not n.endswith(("/", ".gitkeep")): bad.append(f"{n}: a prepared clip or its manifest")
-idx = T + "public/captions/index.json"
-if idx not in names: bad.append(f"{idx} is missing")
-elif json.loads(z.read(idx)) != {}: bad.append(f"{idx} holds transcripts; ship it as {{}}")
-if bad:
-    print("Refused, the package would contain:\n  " + "\n  ".join(bad)); sys.exit(1)
-print(f"Package checked: {len(names)} entries, no recordings, clips or renders, empty caption index.")
-PY
+package() { # $1 = final zip path. The skill folder at HEAD, without evals, built in a temp
+  # folder and checked there; it is moved to $1 only after the check passes.
+  local tmp; tmp="$(mktemp -d)"
+  git archive --format=zip -o "$tmp/pkg.skill" HEAD:skills -- remotion-ffmpeg-video ':(exclude)remotion-ffmpeg-video/evals'
+  if python3 scripts/check_package.py "$tmp/pkg.skill"; then
+    mv -f "$tmp/pkg.skill" "$1"; rmdir "$tmp"
+  else
+    rm -rf "$tmp"; return 1
+  fi
 }
 
+python3 scripts/test_check_package.py > /dev/null || { echo "Refused: the package check's own tests fail (python3 scripts/test_check_package.py)"; exit 1; }
 mkdir -p dist
 if [ "$CHECK" = 1 ]; then package dist/check.skill; echo "dist/check.skill made from $(git rev-parse --short HEAD); nothing committed or pushed."; exit 0; fi
 

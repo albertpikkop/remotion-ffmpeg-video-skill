@@ -5,8 +5,8 @@
     python3 scripts/make_test_clips.py <empty folder>   (Mac, Linux)
     py -3 scripts\\make_test_clips.py <empty folder>    (Windows)
 
-It never writes into the owner's raw folder and never replaces a file: it stops if the folder
-is the project's raw folder or already holds any of the six names.
+It never writes into the owner's raw folder and never replaces a file: it stops unless the
+folder is new or empty, and always stops on the project's raw folder.
 
 They look like a phone's files on purpose: upright 1080 by 1920 at 60 fps, one clip stored
 sideways with a rotation flag (shot 2), one filmed landscape (shot 5, cropped by the prep),
@@ -38,9 +38,9 @@ def main():
     project_raw = (Path(__file__).resolve().parent.parent / "raw").resolve()
     if out.resolve() == project_raw:
         sys.exit("Not in raw: that folder is for the owner's own clips. Use npm run smoke, or give another folder.")
-    taken = [out / f"{n}{ext}" for n, *_ in SHOTS for ext in (".mov", ".tmp.mov") if (out / f"{n}{ext}").exists()]
-    if taken:
-        sys.exit(f"Stopped: {', '.join(str(t) for t in taken)} already there. This script never replaces a file; use an empty folder.")
+    if out.exists() and (not out.is_dir() or any(out.iterdir())):
+        sys.exit(f"Stopped: {out} is not an empty folder. This script writes only into a new or empty folder, "
+                 "so it can never replace or mix with anyone's files.")
     out.mkdir(parents=True, exist_ok=True)
     for name, src, label, secs, quiet in SHOTS:
         # Shot 2 is filmed upright but stored sideways plus a rotation flag, the way many

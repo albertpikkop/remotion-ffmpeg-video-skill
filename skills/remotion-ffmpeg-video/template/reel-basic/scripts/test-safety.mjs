@@ -5,44 +5,85 @@ import {spawnSync} from 'node:child_process';
 import {existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, utimesSync, writeFileSync} from 'node:fs';
 import {tmpdir} from 'node:os';
 import {join, resolve} from 'node:path';
-import {datedName, promote} from './keep.mjs';
+import {candidateName, promote, withLock} from './keep.mjs';
 import {findBrowser} from './browser.mjs';
+import {decodeAll} from './decode.mjs';
 
 const py = process.platform === 'win32' ? ['py', '-3'] : ['python3'];
 const runPy = (...args) => spawnSync(py[0], [...py.slice(1), ...args], {encoding: 'utf8'});
 const scratch = () => mkdtempSync(join(tmpdir(), 'reel-test-'));
 
-test('a new render is kept only by moving the old one to a dated name', () => {
+test('a new render is kept only by keeping the old one under a dated name', () => {
   const d = scratch();
   const target = join(d, 'reel.mp4');
   writeFileSync(target, 'old');
   utimesSync(target, new Date(2026, 11, 16, 9, 5), new Date(2026, 11, 16, 9, 5));
-  writeFileSync(join(d, 'reel.new.mp4'), 'new');
-  const kept = promote(join(d, 'reel.new.mp4'), target);
+  const fresh = candidateName(target);
+  writeFileSync(fresh, 'new');
+  const kept = promote(fresh, target);
   assert.equal(kept, join(d, 'reel-2026-12-16-0905.mp4'));
   assert.equal(readFileSync(target, 'utf8'), 'new');
   assert.equal(readFileSync(kept, 'utf8'), 'old');
-  // A second old reel from the same minute gets its own name.
-  writeFileSync(join(d, 'reel-x.mp4'), '');
-  assert.equal(datedName(target, new Date(2026, 11, 16, 9, 5)), join(d, 'reel-2026-12-16-0905-2.mp4'));
-  // An empty or missing new file never replaces the last good one.
-  writeFileSync(join(d, 'reel.new.mp4'), '');
-  assert.throws(() => promote(join(d, 'reel.new.mp4'), target));
-  assert.equal(readFileSync(target, 'utf8'), 'new');
+  // A second old reel from the same minute gets its own name; nothing is replaced.
+  utimesSync(target, new Date(2026, 11, 16, 9, 5), new Date(2026, 11, 16, 9, 5));
+  const fresh2 = candidateName(target);
+  writeFileSync(fresh2, 'newer');
+  assert.equal(promote(fresh2, target), join(d, 'reel-2026-12-16-0905-2.mp4'));
+  assert.equal(readFileSync(kept, 'utf8'), 'old');
+  assert.equal(readFileSync(join(d, 'reel-2026-12-16-0905-2.mp4'), 'utf8'), 'new');
+  // An empty new file never replaces the last good one.
+  const empty = candidateName(target);
+  writeFileSync(empty, '');
+  assert.throws(() => promote(empty, target));
+  assert.equal(readFileSync(target, 'utf8'), 'newer');
   rmSync(d, {recursive: true});
 });
 
-test('the test clip maker refuses the raw folder and any existing file', () => {
+test('every run gets its own candidate name', () => {
+  const names = new Set(Array.from({length: 50}, () => candidateName('/x/out/reel.mp4')));
+  assert.equal(names.size, 50);
+});
+
+test('a failed replacement leaves the current file in place and adds nothing', () => {
+  const d = scratch();
+  const target = join(d, 'reel.mp4');
+  writeFileSync(target, 'good');
+  // A candidate the rename cannot move over a file: a folder holding a file.
+  const bad = join(d, 'bad.mp4');
+  mkdirSync(bad);
+  writeFileSync(join(bad, 'x'), 'x');
+  assert.throws(() => promote(bad, target));
+  assert.equal(readFileSync(target, 'utf8'), 'good');
+  assert.deepEqual(readdirSync(d).sort(), ['bad.mp4', 'reel.mp4']);
+  rmSync(d, {recursive: true});
+});
+
+test('only one run promotes at a time', () => {
+  const d = scratch();
+  withLock(d, () => {
+    assert.ok(existsSync(join(d, '.promote.lock')));
+    assert.throws(() => withLock(d, () => 'second', 300), /Another render/);
+  });
+  assert.ok(!existsSync(join(d, '.promote.lock')));
+  assert.equal(withLock(d, () => 'after'), 'after');
+  rmSync(d, {recursive: true});
+});
+
+test('the test clip maker refuses raw and any folder that is not empty', () => {
   const r1 = runPy('scripts/make_test_clips.py', resolve('raw'));
   assert.notEqual(r1.status, 0);
   assert.match(r1.stderr, /owner's own clips/);
   const d = scratch();
-  writeFileSync(join(d, '3a.mov'), 'owner footage');
+  writeFileSync(join(d, 'notes.txt'), 'owner notes');
   const r2 = runPy('scripts/make_test_clips.py', d);
   assert.notEqual(r2.status, 0);
-  assert.match(r2.stderr, /never replaces a file/);
-  assert.equal(readFileSync(join(d, '3a.mov'), 'utf8'), 'owner footage');
-  assert.deepEqual(readdirSync(d), ['3a.mov']);
+  assert.match(r2.stderr, /not an empty folder/);
+  assert.deepEqual(readdirSync(d), ['notes.txt']);
+  assert.equal(readFileSync(join(d, 'notes.txt'), 'utf8'), 'owner notes');
+  const before = readdirSync('scripts').sort();
+  const r3 = runPy('scripts/make_test_clips.py', 'scripts');
+  assert.notEqual(r3.status, 0);
+  assert.deepEqual(readdirSync('scripts').sort(), before);
   rmSync(d, {recursive: true});
 });
 
@@ -54,7 +95,22 @@ test('prep refuses two clips that would make the same file, before making anythi
   const r = runPy('scripts/prep_clips.py', join(d, 'raw'), join(d, 'clips'));
   assert.notEqual(r.status, 0);
   assert.match(r.stderr, /would both become 3a\.mp4/i);
-  assert.ok(!existsSync(join(d, 'clips')) || readdirSync(join(d, 'clips')).length === 0);
+  assert.ok(!existsSync(join(d, 'clips')));
+  rmSync(d, {recursive: true});
+});
+
+test('the file check decodes everything: a cut-off reel or cover fails', () => {
+  const d = scratch();
+  const whole = readFileSync('preview/sample-reel.mp4');
+  writeFileSync(join(d, 'cut.mp4'), whole.subarray(0, Math.floor(whole.length / 2)));
+  assert.equal(decodeAll('preview/sample-reel.mp4').ok, true);
+  assert.equal(decodeAll(join(d, 'cut.mp4')).ok, false);
+  const r = spawnSync(process.execPath, ['scripts/verify-render.mjs', join(d, 'cut.mp4')], {encoding: 'utf8'});
+  assert.match(r.stdout, /FAIL {2}Decodes to the end/);
+  const jpg = readFileSync('preview/sample-cover.jpg');
+  writeFileSync(join(d, 'cut.jpg'), jpg.subarray(0, Math.floor(jpg.length / 3)));
+  assert.equal(decodeAll('preview/sample-cover.jpg').ok, true);
+  assert.equal(decodeAll(join(d, 'cut.jpg')).ok, false);
   rmSync(d, {recursive: true});
 });
 

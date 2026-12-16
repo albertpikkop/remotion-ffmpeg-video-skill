@@ -50,6 +50,15 @@
   non-empty caption index; `--check` packages and checks without releasing. The caption check is
   described as a rough comparison, prints a NOTE for a shot where nothing was heard, and the
   owner reads every line. The licence summary is replaced by a link to Remotion's own terms.
+- After the second safety review: the release check is an allowlist (`scripts/check_package.py`):
+  only the sample reel, sample cover and font pinned by SHA-256, code and documents, and the
+  template's own JSON may ship; the caption index must be empty and `reel.json` must be the
+  made-up sample with no heard text or said marks. The archive is built in a temp folder and
+  reaches `dist/` only after the check passes; `scripts/test_check_package.py` tests the check.
+  The test clip maker refuses any folder that is not empty. Each render writes to its own
+  candidate name; promotion holds a lock and replaces the reel in one rename, so a failed
+  replacement leaves the current file in place. The cover runs the reel check first. Both the
+  reel and the cover are decoded in full before they are kept. Windows needs an x64 laptop.
 
 ## v0.3.0, 4 September 2026
 

@@ -2,18 +2,20 @@
 //   node scripts/render.mjs            (npm run render)  check, render, verify, then keep
 //   node scripts/render.mjs --cover    (npm run cover)   the cover JPG, the same way
 //   node scripts/render.mjs --dir=smoke-test/x           another folder holding reel.json, public/, out/
-// 1. Runs the check on reel.json and stops if any rule fails.
-// 2. Renders to out/reel.new.mp4 (out/cover.new.jpg) with the browser installed by
-//    `npm run setup`; it never downloads one.
-// 3. Verifies the new file. A file that fails stays as *.new.* and the last good one is untouched.
-// 4. Only then: the old out/reel.mp4 is kept as out/reel-<date>-<time>.mp4, and the new one
-//    becomes out/reel.mp4. Nothing is deleted or written over.
+// 1. Runs the check on reel.json (for the cover too) and stops if any rule fails.
+// 2. Renders to a name of this run's own, out/reel.new-<date>-<id>.mp4 (cover.new-...jpg),
+//    with the browser installed by `npm run setup`; it never downloads one.
+// 3. Verifies the new file, decoding all of it. A file that fails keeps its .new- name and the
+//    last good one is untouched.
+// 4. Only then, one run at a time: the old out/reel.mp4 is kept as out/reel-<date>-<time>.mp4
+//    and the new one replaces it in a single rename. Nothing is deleted or written over.
 import {spawnSync} from 'node:child_process';
-import {existsSync, mkdirSync, rmSync} from 'node:fs';
+import {existsSync, mkdirSync} from 'node:fs';
 import {createRequire} from 'node:module';
 import {dirname, join, resolve} from 'node:path';
 import {installedBrowser} from './browser.mjs';
-import {promote} from './keep.mjs';
+import {decodeAll} from './decode.mjs';
+import {candidateName, promote} from './keep.mjs';
 
 const args = process.argv.slice(2);
 const cover = args.includes('--cover');
@@ -29,15 +31,13 @@ if (!existsSync(props)) {
   console.error(`No reel.json in ${dir}.`);
   process.exit(1);
 }
-if (!cover && !node(resolve('scripts/check-reel.mjs'), props)) {
+if (!node(resolve('scripts/check-reel.mjs'), props)) {
   console.error('\nNot rendered: fix the FAIL lines above first.');
   process.exit(1);
 }
 mkdirSync(outDir, {recursive: true});
 const target = join(outDir, cover ? 'cover.jpg' : 'reel.mp4');
-const fresh = join(outDir, cover ? 'cover.new.jpg' : 'reel.new.mp4');
-// Our own unfinished file from an earlier try, never a kept render.
-rmSync(fresh, {force: true});
+const fresh = candidateName(target);
 
 const common = [`--props=${props}`, `--public-dir=${join(dir, 'public')}`, `--browser-executable=${browser}`];
 const job = cover
@@ -54,8 +54,9 @@ const took = ((Date.now() - t0) / 1000).toFixed(0);
 let ok;
 if (cover) {
   const r = spawnSync('ffprobe', ['-v', 'error', '-select_streams', 'v:0', '-show_entries', 'stream=codec_name,width,height', '-of', 'csv=p=0', fresh], {encoding: 'utf8'});
-  ok = r.status === 0 && r.stdout.trim() === 'mjpeg,1080,1920';
-  console.log(`${ok ? 'PASS' : 'FAIL'}  Cover is a 1080 by 1920 JPG  (${r.stdout.trim() || r.stderr.trim()})`);
+  const dec = decodeAll(fresh);
+  ok = r.status === 0 && r.stdout.trim() === 'mjpeg,1080,1920' && dec.ok && dec.frames === 1;
+  console.log(`${ok ? 'PASS' : 'FAIL'}  Cover is a 1080 by 1920 JPG that decodes  (${r.stdout.trim() || r.stderr.trim()}${dec.errors ? `; ${dec.errors}` : ''})`);
 } else {
   ok = node(resolve('scripts/verify-render.mjs'), fresh);
 }
