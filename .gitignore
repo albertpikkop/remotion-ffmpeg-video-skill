@@ -11,3 +11,4 @@ out/
 __pycache__/
 *.pyc
 !skills/remotion-ffmpeg-video/template/reel-basic/preview/*.mp4
+client-denylist*

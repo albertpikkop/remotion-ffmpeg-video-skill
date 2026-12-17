@@ -1,0 +1,43 @@
+# Client text guard: no client words, and no transcripts under a template folder, may enter
+# this public repo. The denylist is the CLIENT_DENYLIST_TEXT repository secret; it is written
+# to a temp file outside the checkout and never printed. Pull requests from forks get no
+# secrets, so they run only the transcript rule; everything else fails closed without it.
+name: client-guard
+on:
+  pull_request:
+  push:
+    branches: [main]
+permissions:
+  contents: read
+jobs:
+  guard:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - name: Guard tests
+        run: python3 scripts/test_client_guard.py
+      - name: Package check tests
+        run: python3 scripts/test_check_package.py
+      - name: Check every commit in this push or pull request
+        env:
+          DENY: ${{ secrets.CLIENT_DENYLIST_TEXT }}
+          FORK: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != github.repository }}
+          EVENT: ${{ github.event_name }}
+          PR_BASE: ${{ github.event.pull_request.base.sha }}
+          PR_HEAD: ${{ github.event.pull_request.head.sha }}
+          BEFORE: ${{ github.event.before }}
+          AFTER: ${{ github.sha }}
+        run: |
+          if [ "$EVENT" = pull_request ]; then RANGE="$PR_BASE..$PR_HEAD"
+          elif [ -z "$BEFORE" ] || [ "$BEFORE" = 0000000000000000000000000000000000000000 ]; then RANGE="$AFTER~1..$AFTER"
+          else RANGE="$BEFORE..$AFTER"; fi
+          EXTRA=""
+          if [ -n "$DENY" ]; then
+            umask 077; printf '%s\n' "$DENY" > "$RUNNER_TEMP/client-denylist.txt"
+            export CLIENT_DENYLIST="$RUNNER_TEMP/client-denylist.txt"
+          elif [ "$FORK" = true ]; then
+            EXTRA="--no-denylist-ok"
+          fi
+          python3 scripts/client_guard.py --range "$RANGE" $EXTRA

@@ -6,7 +6,8 @@
 # so footage, renders, recordings and transcripts in a used template cannot get in. It refuses
 # a tree with uncommitted or untracked files, a changelog without the section, an em or en
 # dash, and any package that fails scripts/check_package.py (an allowlist: pinned sample assets,
-# code and documents, and the template's JSON, checked). The archive is built in a temp folder
+# code and documents, and the template's JSON, checked; plus the client text guard, which needs
+# CLIENT_DENYLIST set to the private denylist). The archive is built in a temp folder
 # and reaches dist/ only after that check passes.
 set -euo pipefail
 cd "$(dirname "$0")/.."
@@ -34,6 +35,7 @@ package() { # $1 = final zip path. The skill folder at HEAD, without evals, buil
 }
 
 python3 scripts/test_check_package.py > /dev/null || { echo "Refused: the package check's own tests fail (python3 scripts/test_check_package.py)"; exit 1; }
+python3 scripts/test_client_guard.py > /dev/null || { echo "Refused: the client text guard's tests fail (python3 scripts/test_client_guard.py)"; exit 1; }
 mkdir -p dist
 if [ "$CHECK" = 1 ]; then package dist/check.skill; echo "dist/check.skill made from $(git rev-parse --short HEAD); nothing committed or pushed."; exit 0; fi
 

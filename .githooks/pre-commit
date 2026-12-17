@@ -1,0 +1,4 @@
+#!/bin/sh
+# Refuse a commit whose added lines match the private client denylist, or that adds a
+# transcript-like file under a template folder. Set up: README.md, "Client text guard".
+exec python3 "$(git rev-parse --show-toplevel)/scripts/client_guard.py" --staged

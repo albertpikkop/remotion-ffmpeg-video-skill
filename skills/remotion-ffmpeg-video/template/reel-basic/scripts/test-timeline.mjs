@@ -114,7 +114,7 @@ test('a short token never stands alone on a line', () => {
 
 test('caption pages keep number phrases whole', () => {
   const pages = (line, s = 4) => captionPages(wordTimings({seconds: s, line}, null), s).map((p) => p.words.map((w) => w.text).join(' '));
-  assert.ok(!pages('Toh aaj hi message karo and do save my below numbers for any order.', 4.8).includes('my below'));
+  assert.ok(!pages('Toh aaj hi message karo and do save our shop numbers for any order.', 4.8).includes('our shop'));
   assert.ok(pages('*40* square feet, bahut achha *fabric* hai,')[0].startsWith('40 square'));
   assert.ok(pages('*6* by *3* da sofa,')[0].startsWith('6 by 3'));
   assert.equal(breaksMidPhrase({words: [{text: 'Price'}, {text: '40'}]}, true, {text: 'square'}), true);

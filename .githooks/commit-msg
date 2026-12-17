@@ -1,0 +1,3 @@
+#!/bin/sh
+# Refuse a commit message that matches the private client denylist (old leaks were in messages).
+exec python3 "$(git rev-parse --show-toplevel)/scripts/client_guard.py" --message "$1"
