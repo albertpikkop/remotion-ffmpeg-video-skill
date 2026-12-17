@@ -14,6 +14,9 @@ Allowlist, not a blocklist: every file in the archive must be one of
 Beside the allowlist, the old working-folder rules still apply to every file, text or not: nothing
 from raw/, out/, smoke-test/, whisper/ or node_modules/, no prepared clip or clip manifest in
 public/clips/ (only .gitkeep), and no WAV anywhere.
+The client text guard (scripts/client_guard.py) also runs on every text file: no line may match
+the private client denylist named by CLIENT_DENYLIST (refused when it is not set: fail closed),
+and no file under the template may look like a transcript.
 Exit 0 and one summary line when it passes; otherwise every problem, and exit 1.
 """
 import hashlib
@@ -22,9 +25,13 @@ import sys
 import zipfile
 from pathlib import Path
 
+sys.path.insert(0, str(Path(__file__).parent))
+import client_guard  # noqa: E402
+
 T = "remotion-ffmpeg-video/template/reel-basic/"
 TEXT_EXT = {".md", ".mjs", ".js", ".py", ".ts", ".tsx", ".sh", ".txt", ".yaml", ".yml"}
 TEXT_NAMES = {".gitignore", ".gitkeep"}
+client_guard_text = TEXT_EXT | {".json", ".srt", ".vtt", ".csv", ".tsv"}
 JSON_FILES = {T + "package.json", T + "package-lock.json", T + "tsconfig.json", T + "reel.json",
               T + "scripts/smoke-reel.json", T + "public/captions/index.json"}
 WORK_DIRS = ("raw/", "out/", "smoke-test/", "whisper/", "node_modules/")
@@ -49,6 +56,9 @@ def main():
             digest, name = line.split(None, 1)
             pins[name.strip()] = digest
     bad, files = [], [i for i in z.infolist() if not i.is_dir()]
+    deny = client_guard.load_denylist()
+    if deny is None:
+        bad.append("no client denylist: " + client_guard.SETUP)
     names = {i.filename for i in files}
     for name in sorted(pins):
         if name not in names:
@@ -65,6 +75,16 @@ def main():
         if p.suffix.lower() == ".wav":
             bad.append(f"{n}: a sound recording")
             continue
+        why = client_guard.transcript_problem(n, data)
+        if why:
+            bad.append(f"{n}: {why}")
+            continue
+        if deny and (n in JSON_FILES or p.suffix.lower() in client_guard_text or p.name in TEXT_NAMES):
+            try:
+                hits = client_guard.marker_hits(data.decode("utf-8"), deny)
+            except UnicodeDecodeError:
+                hits = []
+            bad += [f"{n}:{ln}: matches private client denylist entry {e} (text not shown)" for ln, e in hits]
         if n in pins:
             if hashlib.sha256(data).hexdigest() != pins[n]:
                 bad.append(f"{n}: not the pinned sample (its SHA-256 changed). If the sample was remade on purpose, update scripts/release-assets.sha256")

@@ -3,6 +3,7 @@
 Builds packages from the working tree in a temp folder: one clean, and one per kind of owner
 data that must never ship. The clean one must pass and every other one must be refused."""
 import json
+import os
 import subprocess
 import sys
 import tempfile
@@ -13,6 +14,11 @@ T = "remotion-ffmpeg-video/template/reel-basic/"
 files = [f for f in subprocess.run(["git", "ls-files", "-co", "--exclude-standard", "skills/remotion-ffmpeg-video"],
                                    capture_output=True, text=True, check=True).stdout.split() if "/evals/" not in f]
 tmp = Path(tempfile.mkdtemp())
+# A made-up marker in a denylist of our own: the tests never read the real private one.
+MARKER = "zebra orchid 42"
+(tmp / "denylist.txt").write_text("# test denylist\n" + MARKER + "\n")
+env = {**os.environ, "CLIENT_DENYLIST": str(tmp / "denylist.txt")}
+no_deny = {k: v for k, v in env.items() if k != "CLIENT_DENYLIST"}
 
 
 def build(name, extra=None, replace=None):
@@ -46,12 +52,19 @@ cases = {
     "clip manifest": (build("l", {T + "public/clips/clips.json": b"{}"}), 1),
     "smoke-reel.json changed in both places": (build("m", replace={T + "reel.json": json.dumps({**reel, "cta": {"text": "Other words"}}).encode(),
                                                                   T + "scripts/smoke-reel.json": json.dumps({**reel, "cta": {"text": "Other words"}}).encode()}), 1),
+    "client marker in a README": (build("n", replace={T + "README.md": ("Intro\nSay ZEBRA  orchid 42 here\n").encode()}), 1),
+    "client marker in a code comment": (build("o", {T + "src/extra.ts": b"// zebra orchid 42\nexport {};\n"}), 1),
+    "subtitle file in the template": (build("p", {T + "public/captions/clip.srt": b"1\n00:00:01,000 --> 00:00:02,000\nhello\n"}), 1),
+    "cue timestamps in a template text file": (build("q", {T + "notes.md": b"00:00:01.000 --> 00:00:02.500 words\n"}), 1),
     "caption index filled": (build("i", replace={T + "public/captions/index.json": b'{"1.mp4": []}'}), 1),
 }
 failed = 0
-for name, (path, want) in cases.items():
-    r = subprocess.run([sys.executable, "scripts/check_package.py", str(path)], capture_output=True, text=True)
-    ok = r.returncode == want
+cases["clean, but no denylist set"] = (cases["clean"][0], 1, no_deny)
+for name, case in cases.items():
+    path, want = case[0], case[1]
+    r = subprocess.run([sys.executable, "scripts/check_package.py", str(path)], capture_output=True, text=True,
+                       env=case[2] if len(case) > 2 else env)
+    ok = r.returncode == want and MARKER not in r.stdout.lower()
     failed += not ok
     print(f"{'ok  ' if ok else 'FAIL'} {name}: exit {r.returncode}")
 sys.exit(1 if failed else 0)

@@ -69,6 +69,10 @@
   Windows, a reel open in a player) says where the new, checked file is. Stills go to a new
   folder each run. The README gives the browser download size per system and says Mac and
   Windows are not yet tried.
+- Client text guard (`scripts/client_guard.py`): a pre-commit and a commit-msg hook, a CI job and
+  the package check refuse added lines or messages matching a private client denylist kept
+  outside the repo (`CLIENT_DENYLIST`), and any transcript-like file under a template folder.
+  One test line that still held a client's phrase now uses neutral words.
 
 ## v0.3.0, 4 September 2026
 

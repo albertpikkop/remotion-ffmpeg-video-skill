@@ -61,6 +61,28 @@ it, and ends with the noguess check.
 - `scripts/media_audit.py`: probes and decodes a file; `PASS` only after a clean full decode.
 - `evals/`: the test asks and the checks used to grade it.
 
+## Client text guard (contributors)
+
+This repo is public. Words from a client's clip, client names and transcripts must never go in
+it, in a file or in a commit message. A guard refuses them. The words it looks for are kept in a
+private denylist **outside** the repo; the repo holds only the checker.
+
+1. Get the denylist file from Ashish and keep it outside any repo, for example
+   `~/.config/growtricity/client-denylist.txt`. One marker per line, matched without regard to
+   case or spacing; a line starting with `re:` is a regular expression; `#` starts a comment.
+2. Point the guard at it in your shell profile:
+   `export CLIENT_DENYLIST=~/.config/growtricity/client-denylist.txt`
+3. Turn on the hooks once per clone: `git config core.hooksPath .githooks`.
+   `pre-commit` checks the lines you add; `commit-msg` checks the message.
+
+The guard also refuses any transcript-like file under a `template/` folder: subtitle files,
+cue timestamps (`00:00:01.000 --> ...`), or JSON holding word timings or heard text. Without
+`CLIENT_DENYLIST` it refuses every commit, so it never passes silently. A match names the file,
+line and denylist entry number, never the words. CI runs the same guard on every pull request
+and push to main, reading the denylist from the `CLIENT_DENYLIST_TEXT` repository secret (forks
+get only the transcript rule), and `scripts/release.sh` runs it on the package. Tests:
+`python3 scripts/test_client_guard.py`.
+
 ## Requirements and licence
 
 Node.js, FFmpeg, Python 3, and an agent that reads `SKILL.md` (Codex, Claude Code, Cursor).
