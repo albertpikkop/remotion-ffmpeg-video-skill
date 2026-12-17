@@ -64,5 +64,11 @@ if (!ok) {
   console.error(`\nThe new file failed its check and was not kept as ${target}. It is at ${fresh}. ${existsSync(target) ? `The last good one, ${target}, is unchanged.` : ''}`);
   process.exit(1);
 }
-const kept = promote(fresh, target);
+let kept;
+try {
+  kept = promote(fresh, target);
+} catch (e) {
+  console.error(`\n${e.message}`);
+  process.exit(1);
+}
 console.log(`\nDone in ${took} s: ${target}${kept ? `. The one before is kept as ${kept}` : ''}.`);

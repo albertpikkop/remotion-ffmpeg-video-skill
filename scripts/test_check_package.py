@@ -41,6 +41,11 @@ cases = {
                                                   T + "scripts/smoke-reel.json": json.dumps(said).encode()}), 1),
     "sample reel replaced": (build("g", replace={T + "preview/sample-reel.mp4": b"other footage"}), 1),
     "wav": (build("h", {T + "public/captions/a.wav": b"RIFF"}), 1),
+    "text file in out/": (build("j", {T + "out/notes.txt": b"render notes"}), 1),
+    "text file in raw/": (build("k", {T + "raw/script.md": b"owner script"}), 1),
+    "clip manifest": (build("l", {T + "public/clips/clips.json": b"{}"}), 1),
+    "smoke-reel.json changed in both places": (build("m", replace={T + "reel.json": json.dumps({**reel, "cta": {"text": "Other words"}}).encode(),
+                                                                  T + "scripts/smoke-reel.json": json.dumps({**reel, "cta": {"text": "Other words"}}).encode()}), 1),
     "caption index filled": (build("i", replace={T + "public/captions/index.json": b'{"1.mp4": []}'}), 1),
 }
 failed = 0

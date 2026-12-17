@@ -1,6 +1,6 @@
 # Reel template (Basic course, class 2)
 
-A ready, tested Remotion project. It turns an owner's phone clips and a short script into one
+A ready Remotion project, tested on Linux only (see Not yet tested). It turns an owner's phone clips and a short script into one
 vertical reel under 30 seconds. The owner's AI fills in `reel.json`; it does not write video
 code in class.
 
@@ -18,7 +18,7 @@ code in class.
 | Cover | `npm run cover` makes a JPG from one clip frame and 3 to 6 words. |
 | Text never overlaps | The check places every text layer (hook, captions, fact cards, end card) in time and on the frame, and fails any two that meet. |
 | Small enough to post from a phone | H.264 at CRF 21 capped at 4 Mbit/s, AAC 128k, faststart. `npm run render` runs the check first, then renders to a new name of its own and checks it with `verify-render.mjs`: under 15 MB, 1080 by 1920, 30 fps, under 30 s, index at the front, and the whole file decodes with every frame there. |
-| The last good reel is never lost | Each render writes to its own `out/reel.new-<date>-<id>.mp4`. Only a new reel that passed becomes `out/reel.mp4`, in one rename, one render at a time; the one before is kept as `out/reel-<date>-<time>.mp4`. A failed render or a failed replacement leaves the last good one where it was. The cover works the same way, after the same check, and is decoded too. Nothing in `out` is deleted or written over. |
+| The last good reel is never lost | Each render writes to its own `out/reel.new-<date>-<id>.mp4`. Only a new reel that passed becomes `out/reel.mp4`, in one rename, one render at a time; the one before is kept as `out/reel-<date>-<time>.mp4`. A failed render or a failed replacement leaves the last good one where it was. If the rename is refused (on Windows, usually because `out/reel.mp4` is open in a player), the old reel stays and the message says where the new, checked file is. The cover works the same way, after the same check, and is decoded too. Review stills go to a new folder each run. Nothing in `out` is deleted or written over. |
 
 **Test mode.** `"guide": true` in `reel.json` puts a small cyan label on every shot (shot number,
 clip, time in the clip) for checking the order. The check fails while it is on, so it never
@@ -30,9 +30,11 @@ Remotion 4.0 installs has no build for Windows on ARM (Snapdragon laptops), so t
 
 1. Copy this folder to `my-business/reel`. Leave out `node_modules`, `out`, `raw`, `smoke-test` and `whisper` if they are there.
 2. In `my-business/reel`: `npm install`, then `npm run setup`. Setup installs only; it needs no clips. It downloads
-   the render browser (about 100 MB), then builds whisper.cpp and downloads the 490 MB speech-to-text model
-   ("small") into `reel/whisper`. On a Mac it needs Apple's command line tools (`xcode-select --install`) and `git`.
-   Windows gets a ready-made build. Render, cover and stills use only the browser setup installed and never
+   the render browser (a 108 MB download on Linux, 112 MB on an Intel Mac, 147 MB on an Apple silicon Mac,
+   137 MB on Windows; about 250 MB once unpacked), then builds whisper.cpp and downloads the 490 MB
+   speech-to-text model ("small") into `reel/whisper`. Plan for about 650 MB of downloads in all; `npm install` adds about 650 MB more on disk.
+   Not yet tried on a Mac: there it should need Apple's command line tools (`xcode-select --install`) and `git`.
+   Windows (also not yet tried) gets a ready-made build. Render, cover and stills use only the browser setup installed and never
    download one: without it they stop and say to run `npm run setup`.
 3. Render test with no footage: `npm run smoke`. It works in a new folder of its own,
    `smoke-test/<date>-<time>`: it makes 6 stand-in clips there, prepares them, runs the check, renders and
@@ -60,7 +62,7 @@ Remotion 4.0 installs has no build for Windows on ARM (Snapdragon laptops), so t
    where nothing was heard is not compared at all (the check prints a NOTE): **the owner reads every line.**
    Keep a Hinglish hook to 3 or 4 words: six took 2.3 to 2.7 s to say and failed the 1.5 s rule.
 6. `npm run check`. Fix every `FAIL` it prints, then run it again.
-7. Optional: `npm run stills` writes review frames to `out/stills` in about 1.5 minutes.
+7. Optional: `npm run stills` writes review frames to a new folder, `out/stills/<date>-<time>`, in about 1.5 minutes.
 8. `npm run render` runs the check, renders, checks the file can be posted and decodes all of it, and only then
    makes it `out/reel.mp4` (the one before is kept with its date). `npm run cover` runs the same check and makes
    `out/cover.jpg` the same way.

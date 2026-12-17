@@ -231,20 +231,26 @@ export function glueWords(words) {
 const EM_PER_CHAR = 0.6;
 const groupWidth = (g, px) => (g.map((w) => w.text).join(' ').length + 0.4 * g.length) * EM_PER_CHAR * px;
 
-/** Lines as greedy wrapping would make them (the worst case; the renderer balances). */
-export function wrapLines(words, px, width) {
+/** Lines as greedy wrapping would make them (the worst case; the renderer balances), with each line's width. */
+export function measureLines(words, px, width) {
   const lines = [];
+  const widths = [];
   let cur = [];
   let used = 0;
   for (const g of glueWords(words)) {
     const gw = groupWidth(g, px);
     const space = cur.length ? 0.4 * EM_PER_CHAR * px : 0;
-    if (cur.length && used + space + gw > width) { lines.push(cur); cur = []; used = 0; }
+    if (cur.length && used + space + gw > width) { lines.push(cur); widths.push(used); cur = []; used = 0; }
     cur.push(...g);
     used += (cur.length > g.length ? space : 0) + gw;
   }
-  if (cur.length) lines.push(cur);
-  return lines;
+  if (cur.length) { lines.push(cur); widths.push(used); }
+  return {lines, widths};
+}
+
+/** Lines as greedy wrapping would make them (the worst case; the renderer balances). */
+export function wrapLines(words, px, width) {
+  return measureLines(words, px, width).lines;
 }
 
 /** The largest font size, down to `min`, at which the text fits in `maxLines` lines. */
@@ -281,13 +287,19 @@ export const TEXT_BOXES = {
   cover: {px: 132, width: 900, lines: 3, fewest: 0.8},
 };
 
-/** Lines of one block, at the size the renderer uses, with any lone short token named. */
+/**
+ * Lines of one block, at the size the renderer uses, with any lone short token named. It fits
+ * only when it takes no more lines than the box allows AND its widest line is no wider than the
+ * box: one long word (a web address, a shop name) stays one line yet runs off the frame.
+ */
 export function layoutBlock(text, box) {
   const words = parseLine(text);
   const px = fontFor(words, box);
-  const lines = wrapLines(words, px, box.width);
+  const {lines, widths} = measureLines(words, px, box.width);
   const lone = words.length > 1 ? lines.filter((l) => l.length === 1 && isShort(l[0].text)).map((l) => l[0].text) : [];
-  return {px, lines: lines.map((l) => l.map((w) => w.text).join(' ')), lone, fits: lines.length <= box.lines};
+  const widest = Math.round(Math.max(0, ...widths));
+  return {px, lines: lines.map((l) => l.map((w) => w.text).join(' ')), lone, widest,
+    fits: lines.length <= box.lines && widest <= box.width};
 }
 
 /** Spelling-blind form of a Roman Hinglish word: karthe = karte, bahot = bahut, aap = ap. */

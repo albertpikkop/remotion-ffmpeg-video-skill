@@ -5,7 +5,7 @@ import {spawnSync} from 'node:child_process';
 import {existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, utimesSync, writeFileSync} from 'node:fs';
 import {tmpdir} from 'node:os';
 import {join, resolve} from 'node:path';
-import {candidateName, promote, withLock} from './keep.mjs';
+import {candidateName, processAlive, promote, withLock} from './keep.mjs';
 import {findBrowser} from './browser.mjs';
 import {decodeAll} from './decode.mjs';
 
@@ -55,6 +55,38 @@ test('a failed replacement leaves the current file in place and adds nothing', (
   assert.throws(() => promote(bad, target));
   assert.equal(readFileSync(target, 'utf8'), 'good');
   assert.deepEqual(readdirSync(d).sort(), ['bad.mp4', 'reel.mp4']);
+  rmSync(d, {recursive: true});
+});
+
+test('a rename refused on Windows (file open in a player) says where the new file is', () => {
+  const d = scratch();
+  const target = join(d, 'reel.mp4');
+  writeFileSync(target, 'good');
+  const fresh = candidateName(target);
+  writeFileSync(fresh, 'new');
+  const busy = () => { throw Object.assign(new Error('EBUSY: resource busy or locked'), {code: 'EBUSY'}); };
+  assert.throws(() => promote(fresh, target, busy), (e) => e.fresh === fresh && e.message.includes(fresh) && /open in a video player/.test(e.message));
+  assert.equal(readFileSync(target, 'utf8'), 'good');
+  assert.equal(readFileSync(fresh, 'utf8'), 'new');
+  assert.deepEqual(readdirSync(d).sort(), [fresh.slice(d.length + 1), 'reel.mp4'].sort());
+  rmSync(d, {recursive: true});
+});
+
+test('a lock is taken over only when its owner process is gone, never by age', () => {
+  const d = scratch();
+  const lock = join(d, '.promote.lock');
+  // A process that has ended: its id is free.
+  const dead = spawnSync(process.execPath, ['-e', 'process.stdout.write(String(process.pid))'], {encoding: 'utf8'}).stdout.trim();
+  assert.ok(!processAlive(Number(dead)));
+  writeFileSync(lock, dead); // made just now, but its owner is gone
+  assert.equal(withLock(d, () => 'took over'), 'took over');
+  assert.ok(!existsSync(lock));
+  // A running owner (this test process) with a lock two hours old: never taken.
+  writeFileSync(lock, String(process.pid));
+  const old = new Date(Date.now() - 2 * 3600 * 1000);
+  utimesSync(lock, old, old);
+  assert.throws(() => withLock(d, () => 'stolen', 300), /Another render/);
+  assert.equal(readFileSync(lock, 'utf8'), String(process.pid));
   rmSync(d, {recursive: true});
 });
 

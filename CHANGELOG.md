@@ -61,6 +61,14 @@
   reel and the cover are decoded in full before they are kept. Windows needs an x64 laptop.
 - Captions no longer end a page on "social", "digital", "online" or "local", so "social
   media" stays on one page.
+- After the merge review: the release check keeps the old working-folder rules beside the
+  allowlist (nothing from raw, out, smoke-test, whisper or node_modules, no clip or manifest in
+  public/clips, no WAV), and `smoke-reel.json` is pinned by SHA-256. The render lock is taken
+  over only when the process that holds it has ended, never because it is old. Every text block,
+  the cover included, must fit the frame's width as well as its line count. A refused rename (on
+  Windows, a reel open in a player) says where the new, checked file is. Stills go to a new
+  folder each run. The README gives the browser download size per system and says Mac and
+  Windows are not yet tried.
 
 ## v0.3.0, 4 September 2026
 
