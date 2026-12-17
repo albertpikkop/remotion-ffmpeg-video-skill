@@ -135,10 +135,10 @@ test('Punjabi postpositions and unit pairs stay with their phrase', () => {
 });
 
 test('a cover fits only when its widest line fits the frame, not only its line count', () => {
-  const ok = layoutBlock('Sofa covers in *Kharar*', TEXT_BOXES.cover);
+  const ok = layoutBlock('Shop name in *Town*', TEXT_BOXES.cover);
   assert.ok(ok.fits && ok.widest <= TEXT_BOXES.cover.width);
   // One long word: a single line at the smallest size, still wider than the box.
-  const wide = layoutBlock('Visit *sofacoverstitchingkharar.com* today', TEXT_BOXES.cover);
+  const wide = layoutBlock('Visit *averyveryverylongshopname.example* today', TEXT_BOXES.cover);
   assert.ok(wide.lines.length <= TEXT_BOXES.cover.lines);
   assert.ok(wide.widest > TEXT_BOXES.cover.width);
   assert.equal(wide.fits, false);
