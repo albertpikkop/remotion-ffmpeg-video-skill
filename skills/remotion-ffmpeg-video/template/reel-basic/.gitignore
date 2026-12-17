@@ -1,0 +1,8 @@
+node_modules/
+out/
+raw/
+smoke-test/
+public/clips/*.mp4
+public/captions/*.wav
+public/clips/clips.json
+whisper/

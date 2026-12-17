@@ -1,0 +1,104 @@
+#!/usr/bin/env python3
+"""Check a .skill archive before it may be released. Used by scripts/release.sh.
+
+    python3 scripts/check_package.py <archive.zip>
+
+Allowlist, not a blocklist: every file in the archive must be one of
+  - a sample asset pinned by name and SHA-256 in scripts/release-assets.sha256 (the sample
+    reel, the sample cover, the font): a new or replaced picture, video or sound fails;
+  - a text file with a known code or document extension, valid UTF-8;
+  - one of the template's known JSON files, each checked: the caption index must be {},
+    reel.json must equal scripts/smoke-reel.json (the made-up sample), name only the sample
+    clips, and hold no "heard" text, "said" mark or test labels.
+Exit 0 and one summary line when it passes; otherwise every problem, and exit 1.
+"""
+import hashlib
+import json
+import sys
+import zipfile
+from pathlib import Path
+
+T = "remotion-ffmpeg-video/template/reel-basic/"
+TEXT_EXT = {".md", ".mjs", ".js", ".py", ".ts", ".tsx", ".sh", ".txt", ".yaml", ".yml"}
+TEXT_NAMES = {".gitignore", ".gitkeep"}
+JSON_FILES = {T + "package.json", T + "package-lock.json", T + "tsconfig.json", T + "reel.json",
+              T + "scripts/smoke-reel.json", T + "public/captions/index.json"}
+SAMPLE_CLIPS = {"1.mp4", "2.mp4", "3a.mp4", "3b.mp4", "4.mp4", "5.mp4"}
+
+
+def keys(obj):
+    if isinstance(obj, dict):
+        for k, v in obj.items():
+            yield k
+            yield from keys(v)
+    elif isinstance(obj, list):
+        for v in obj:
+            yield from keys(v)
+
+
+def main():
+    z = zipfile.ZipFile(sys.argv[1])
+    pins = {}
+    for line in (Path(__file__).parent / "release-assets.sha256").read_text().splitlines():
+        if line.strip():
+            digest, name = line.split(None, 1)
+            pins[name.strip()] = digest
+    bad, files = [], [i for i in z.infolist() if not i.is_dir()]
+    names = {i.filename for i in files}
+    for name in sorted(pins):
+        if name not in names:
+            bad.append(f"{name}: pinned sample asset missing")
+    for info in files:
+        n, data = info.filename, z.read(info)
+        p = Path(n)
+        if n in pins:
+            if hashlib.sha256(data).hexdigest() != pins[n]:
+                bad.append(f"{n}: not the pinned sample (its SHA-256 changed). If the sample was remade on purpose, update scripts/release-assets.sha256")
+            continue
+        if n in JSON_FILES:
+            try:
+                json.loads(data)
+            except ValueError as e:
+                bad.append(f"{n}: not valid JSON ({e})")
+            continue
+        if p.suffix.lower() in TEXT_EXT or p.name in TEXT_NAMES:
+            try:
+                data.decode("utf-8")
+            except UnicodeDecodeError:
+                bad.append(f"{n}: not a text file")
+            if p.name == ".gitkeep" and data.strip():
+                bad.append(f"{n}: should be empty")
+            continue
+        bad.append(f"{n}: not on the release allowlist (only the pinned samples, code, documents and the template's own JSON may ship)")
+
+    def load(n):
+        try:
+            return json.loads(z.read(n)) if n in names else None
+        except ValueError:
+            return None
+    idx = load(T + "public/captions/index.json")
+    if idx != {}:
+        bad.append(f"{T}public/captions/index.json: must ship as {{}} (it holds transcripts after use)")
+    reel, sample = load(T + "reel.json"), load(T + "scripts/smoke-reel.json")
+    for n, r in ((T + "reel.json", reel), (T + "scripts/smoke-reel.json", sample)):
+        if not isinstance(r, dict):
+            bad.append(f"{n}: missing or not a reel")
+            continue
+        found = sorted({k for k in keys(r) if k in ("heard", "said")})
+        if found:
+            bad.append(f"{n}: holds {', '.join(found)} (transcript text or an owner's confirmation from a used template)")
+        clips = {s.get("clip") for s in r.get("shots", [])} | {(r.get("cover") or {}).get("clip")}
+        if not clips <= SAMPLE_CLIPS:
+            bad.append(f"{n}: names clips other than the stand-in samples: {', '.join(sorted(str(c) for c in clips - SAMPLE_CLIPS))}")
+        if r.get("guide"):
+            bad.append(f'{n}: "guide" is on')
+    if isinstance(reel, dict) and isinstance(sample, dict) and reel != sample:
+        bad.append(f"{T}reel.json: differs from scripts/smoke-reel.json; the template must ship the made-up sample")
+    if bad:
+        print("Refused, the package fails the release check:\n  " + "\n  ".join(bad))
+        sys.exit(1)
+    print(f"Package checked: {len(files)} files, all on the allowlist; pinned samples match; empty caption index; sample reel.json.")
+
+
+if __name__ == "__main__":
+    main()

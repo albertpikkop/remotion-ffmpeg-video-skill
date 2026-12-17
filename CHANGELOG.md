@@ -1,5 +1,67 @@
 # Changelog
 
+## v0.4.0, 16 December 2026
+
+- `template/reel-basic`: a tested Remotion project for the Basic course class 2 reel. Phone
+  clips plus `reel.json` give a 9:16 reel under 30 seconds: the opening line on screen from
+  the first frame, word-timed captions with key words in yellow, one or two sticky-note fact
+  cards, a punch-in at least every 2.4 seconds, a large call to action, and a cover JPG.
+- `prep_clips.py`: FFmpeg preparation of phone footage (rotation, 4K and 60 fps, HDR, no sound,
+  location data removed, landscape cropped and reported), with a manifest of lengths and where
+  the speaking starts.
+- `transcribe.mjs`: on-laptop speech-to-text (whisper.cpp) for word timings; the owner's
+  corrected line is what shows.
+- `check-reel.mjs`: the five class-2 rules checked before any render.
+- After the first review: the call to action is a solid 2.5 s end card after the last shot,
+  so no other text can show under it; the check tests every text layer for overlap. Shot
+  labels are a test-mode overlay (`"guide": true`), never in the clips. Caption pages break at
+  phrase ends, with a check rule. The render is H.264 CRF 21 capped at 4 Mbit/s, AAC 128k,
+  faststart, checked by `verify-render.mjs` (under 15 MB); the 24 s sample is 8.6 MB, was 70 MB.
+- After the Hinglish check: speech-to-text defaults to Hinglish in Roman letters (model small,
+  English language setting, a Roman Hinglish example prompt); `--english` for English-only
+  speakers; `--hi` removed (it gave Devanagari or Urdu script). On 3 synthetic Hinglish clips: 75%
+  of words exact, 88% close, against 24% for the old default. `npm run lines` puts what was heard
+  next to each line for the owner's AI to correct; the check fails a line that does not match the
+  speech, such as an English translation. Caption pages keep Hindi phrases together (no page ends
+  on har, apni, hamari; none starts with se, ko, ke liye), up to 20 letters. Stars may hold several
+  words.
+- After the real-footage preview: on-screen text never leaves a short word or number alone on a
+  line. Numbers stay with their word ("Sector 7,", "in 5 days"), short linking words go with the
+  next word, lines wrap evenly, and text shrinks to fit its box (down to 70%). The end-card line
+  fits one line. Caption pages never split a number phrase ("Rs 500", "2 BHK"). The check fails
+  a line holding only a short word, and any text block that does not fit.
+- Measured on Linux, limited to 2 GB and 4 threads: 24 seconds rendered in 1 minute 53 seconds.
+  Not yet tried on a Mac, on Windows, or with real owner footage.
+- A short hook, caption page, end card or cover takes as
+  few lines as it can (down to 75 to 80% size). Punjabi linking words (de, vich, naal) and light
+  verbs (karna) stay with the word before them, "square feet" stays whole, and an adjective such
+  as achha goes with its noun.
+- After the safety review: the owner's files are never replaced. `npm run smoke` is the render test
+  and runs in its own `smoke-test/<date>-<time>` folder; the test clip maker refuses `raw` and any
+  existing file, and the README no longer deletes `raw`. `npm run render` and `npm run cover` run
+  the check, render to a new name, verify it, and only then keep it, moving the old reel or cover
+  to a dated name; overwriting is off. Prep stops before making anything when two clips map to the
+  same output. Render, cover and stills use only the browser `npm run setup` installed and stop
+  with that command if it is missing, never downloading one mid-job. `npm run setup` installs the
+  browser and speech-to-text with no clips needed; transcription says what to do when
+  `public/clips` is missing or empty and writes its WAV to the system temp folder, always removed.
+  `npm run prep` uses `py -3` on Windows. `scripts/release.sh` packages committed files only (git
+  archive), refuses an unclean tree, and refuses a package with any WAV, clip, render or a
+  non-empty caption index; `--check` packages and checks without releasing. The caption check is
+  described as a rough comparison, prints a NOTE for a shot where nothing was heard, and the
+  owner reads every line. The licence summary is replaced by a link to Remotion's own terms.
+- After the second safety review: the release check is an allowlist (`scripts/check_package.py`):
+  only the sample reel, sample cover and font pinned by SHA-256, code and documents, and the
+  template's own JSON may ship; the caption index must be empty and `reel.json` must be the
+  made-up sample with no heard text or said marks. The archive is built in a temp folder and
+  reaches `dist/` only after the check passes; `scripts/test_check_package.py` tests the check.
+  The test clip maker refuses any folder that is not empty. Each render writes to its own
+  candidate name; promotion holds a lock and replaces the reel in one rename, so a failed
+  replacement leaves the current file in place. The cover runs the reel check first. Both the
+  reel and the cover are decoded in full before they are kept. Windows needs an x64 laptop.
+- Captions no longer end a page on "social", "digital", "online" or "local", so "social
+  media" stays on one page.
+
 ## v0.3.0, 4 September 2026
 
 Rewritten after a cold review of the skill and a second cold review of the three-skill journey.
