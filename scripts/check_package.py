@@ -5,11 +5,15 @@
 
 Allowlist, not a blocklist: every file in the archive must be one of
   - a sample asset pinned by name and SHA-256 in scripts/release-assets.sha256 (the sample
-    reel, the sample cover, the font): a new or replaced picture, video or sound fails;
+    reel, the sample cover, the font, scripts/smoke-reel.json): a new or replaced picture,
+    video, sound or sample reel fails;
   - a text file with a known code or document extension, valid UTF-8;
   - one of the template's known JSON files, each checked: the caption index must be {},
     reel.json must equal scripts/smoke-reel.json (the made-up sample), name only the sample
     clips, and hold no "heard" text, "said" mark or test labels.
+Beside the allowlist, the old working-folder rules still apply to every file, text or not: nothing
+from raw/, out/, smoke-test/, whisper/ or node_modules/, no prepared clip or clip manifest in
+public/clips/ (only .gitkeep), and no WAV anywhere.
 Exit 0 and one summary line when it passes; otherwise every problem, and exit 1.
 """
 import hashlib
@@ -23,6 +27,7 @@ TEXT_EXT = {".md", ".mjs", ".js", ".py", ".ts", ".tsx", ".sh", ".txt", ".yaml", 
 TEXT_NAMES = {".gitignore", ".gitkeep"}
 JSON_FILES = {T + "package.json", T + "package-lock.json", T + "tsconfig.json", T + "reel.json",
               T + "scripts/smoke-reel.json", T + "public/captions/index.json"}
+WORK_DIRS = ("raw/", "out/", "smoke-test/", "whisper/", "node_modules/")
 SAMPLE_CLIPS = {"1.mp4", "2.mp4", "3a.mp4", "3b.mp4", "4.mp4", "5.mp4"}
 
 
@@ -51,6 +56,15 @@ def main():
     for info in files:
         n, data = info.filename, z.read(info)
         p = Path(n)
+        if any(n.startswith(T + d) for d in WORK_DIRS):
+            bad.append(f"{n}: from a working folder ({n[len(T):].split('/')[0]}/ holds an owner's footage, renders or tools)")
+            continue
+        if n.startswith(T + "public/clips/") and p.name != ".gitkeep":
+            bad.append(f"{n}: a prepared clip or its manifest")
+            continue
+        if p.suffix.lower() == ".wav":
+            bad.append(f"{n}: a sound recording")
+            continue
         if n in pins:
             if hashlib.sha256(data).hexdigest() != pins[n]:
                 bad.append(f"{n}: not the pinned sample (its SHA-256 changed). If the sample was remade on purpose, update scripts/release-assets.sha256")

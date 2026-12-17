@@ -104,7 +104,9 @@ check(gap <= MAX_GAP_SECONDS, `A change at least every ${MAX_GAP_SECONDS} s`, `l
   for (const [name, text, box] of blocks) {
     const l = layoutBlock(text, box);
     if (l.lone.length) bad.push(`${name}: "${l.lone.join('", "')}" alone on a line (${l.lines.join(' / ')})`);
-    else if (!l.fits) bad.push(`${name}: does not fit in ${box.lines} line(s) even at ${l.px}px; shorten it`);
+    else if (!l.fits) bad.push(l.widest > box.width
+      ? `${name}: a line is ${l.widest}px wide even at ${l.px}px, wider than its ${box.width}px; shorten the longest word or split it`
+      : `${name}: does not fit in ${box.lines} line(s) even at ${l.px}px; shorten it`);
   }
   check(!bad.length, 'No lone short word on a line; every text block fits', bad.length ? bad.slice(0, 3).join('; ') : `${blocks.length} blocks`);
 }
