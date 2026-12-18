@@ -10,7 +10,8 @@
   `GT_RENDER_CONCURRENCY` (1 to 8) overrides it in `scripts/render.mjs`, and the template moves to Remotion 4.0.546
   and React 19.3.1.
 - raw-to-reel: `npm run smoke` (scripts/smoke-test.mjs), a render test with stand-in clips, like reel-basic's. `check-edit.mjs`
-  takes an optional `--public=DIR`.
+  takes an optional `--public=DIR`. The smoke render has not yet run on a laptop; raw-to-reel's Remotion 4.0.546 move
+  was tested with `npm test`, `tsc` and the tools tests, not with a render.
 
 ## v0.5.0, 18 December 2026
 

@@ -34,7 +34,7 @@ browser and the on-laptop speech-to-text this project reuses. Then:
 3. `npm install`. The first time it downloads about 650 MB of packages: ask before running it.
 4. `npm test` checks the rules code. It needs no footage.
 5. `npm run smoke` is the render test, with no footage: it makes stand-in clips (test patterns and a tone) in a new
-   folder `smoke-test/<date>-<time>`, checks the example edit, renders its 31.5 s, and checks the file (h264, 1080 by 1920,
+   folder `smoke-test/<date>-<time>`, checks the example edit, renders its 31.5 s (not yet timed on a laptop), and checks the file (h264, 1080 by 1920,
    30 fps, length, full decode). It never touches your `raw`, `public` or `edit.json`, and its file is never posted.
    `npm run smoke -- --no-render` makes and checks only. It needs the render browser (here or in `../reel`) and the Inter font.
 

@@ -35,10 +35,10 @@ const edit = JSON.parse(readFileSync('edit.example.json', 'utf8'));
 writeFileSync(join(dir, 'edit.json'), JSON.stringify(edit, null, 2) + '\n');
 
 const times = [];
-function step(name, cmd, args, opts = {}) {
+function step(name, cmd, args) {
   console.log(`\n== ${name}`);
   const t0 = Date.now();
-  const r = spawnSync(cmd, args, {stdio: 'inherit', shell: process.platform === 'win32' && opts.shell, ...opts});
+  const r = spawnSync(cmd, args, {stdio: 'inherit'});
   const secs = (Date.now() - t0) / 1000;
   times.push([name, secs]);
   if (r.error || r.status !== 0) {
@@ -59,7 +59,7 @@ make('clips/raw-sync.mp4', 'testsrc', 330);
 // B-roll is only ever used for a few seconds at a time.
 make('clips/broll-1.mp4', 'smptebars', null, 12);
 make('clips/broll-2.mp4', 'rgbtestsrc', null, 12);
-make('clips/broll-3.mp4', 'mandelbrot', null, 12);
+make('clips/broll-3.mp4', 'smptehdbars', null, 12);
 
 step('Check the example edit', process.execPath, ['scripts/check-edit.mjs', join(dir, 'edit.json'), `--public=${pub}`]);
 if (NO_RENDER) {
