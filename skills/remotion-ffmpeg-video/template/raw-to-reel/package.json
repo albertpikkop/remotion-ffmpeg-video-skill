@@ -9,7 +9,8 @@
     "typecheck": "tsc --noEmit",
     "studio": "remotion studio",
     "words": "node scripts/words.mjs",
-    "render": "node scripts/render.mjs edit.json"
+    "render": "node scripts/render.mjs edit.json",
+    "smoke": "node scripts/smoke-test.mjs"
   },
   "dependencies": {
     "@remotion/bundler": "4.0.546",
