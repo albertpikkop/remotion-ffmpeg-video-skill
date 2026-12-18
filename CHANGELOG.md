@@ -1,5 +1,12 @@
 # Changelog
 
+## Unreleased
+
+- reel-basic: the render's concurrency is no longer hardcoded to 2 in `scripts/render.mjs`. `remotion.config.ts` sets it
+  from memory (1 under 12 GB, 2 above) and `GT_RENDER_CONCURRENCY` (1 to 8) overrides it; `scripts/test-concurrency.mjs`
+  checks both. The kit's laptop installer pins the same Remotion, so reel-basic now uses Remotion 4.0.546, React 19.3.1
+  and the same dev packages as the installer (it was 4.0.550). raw-to-reel is not changed.
+
 ## v0.5.0, 18 December 2026
 
 - Raw to Reel, the advanced recipe after the class 2 reel: `references/raw-to-reel.md` (the look,

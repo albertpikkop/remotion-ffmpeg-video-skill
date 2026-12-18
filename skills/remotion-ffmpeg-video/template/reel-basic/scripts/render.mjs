@@ -15,6 +15,7 @@ import {createRequire} from 'node:module';
 import {dirname, join, resolve} from 'node:path';
 import {installedBrowser} from './browser.mjs';
 import {decodeAll} from './decode.mjs';
+import {concurrencyArgs} from './concurrency.mjs';
 import {candidateName, promote} from './keep.mjs';
 
 const args = process.argv.slice(2);
@@ -26,6 +27,13 @@ const browser = installedBrowser();
 // The CLI's own entry file, run with this Node: no npx, so nothing can prompt or install mid-job.
 const cli = join(dirname(createRequire(import.meta.url).resolve('@remotion/cli/package.json')), 'remotion-cli.js');
 const node = (file, ...rest) => spawnSync(process.execPath, [file, ...rest], {stdio: 'inherit'}).status === 0;
+
+// Concurrency: nothing is passed unless GT_RENDER_CONCURRENCY is set, so remotion.config.ts decides (memory based).
+const concurrency = cover ? [] : concurrencyArgs(process.env);
+if (concurrency === null) {
+  console.error(`GT_RENDER_CONCURRENCY must be a whole number from 1 to 8; it is "${process.env.GT_RENDER_CONCURRENCY}".`);
+  process.exit(1);
+}
 
 if (!existsSync(props)) {
   console.error(`No reel.json in ${dir}.`);
@@ -42,7 +50,7 @@ const fresh = candidateName(target);
 const common = [`--props=${props}`, `--public-dir=${join(dir, 'public')}`, `--browser-executable=${browser}`];
 const job = cover
   ? ['still', 'Cover', fresh, ...common, '--image-format=jpeg', '--jpeg-quality=90']
-  : ['render', 'Reel', fresh, ...common, '--concurrency=2', '--x264-preset=medium', '--crf=21', '--max-rate=4M',
+  : ['render', 'Reel', fresh, ...common, ...concurrency, '--x264-preset=medium', '--crf=21', '--max-rate=4M',
      '--buffer-size=8M', '--audio-bitrate=128k', '--color-space=bt709'];
 const t0 = Date.now();
 if (!node(cli, ...job)) {

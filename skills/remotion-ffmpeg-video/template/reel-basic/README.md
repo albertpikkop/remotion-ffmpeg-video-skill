@@ -98,10 +98,10 @@ are the worst case for any encoder. Text stays sharp on all of them.
 1 min 37 s to check, render and verify (9.4 MB), 9 s for the cover. The run before it was stopped by the
 2 GB limit at frame 56 of 720: Chrome, the encoder and Remotion together reached 2.1 GB, counting
 Chrome's shared memory. So 2 GB is the edge for this render; an 8 GB laptop has room, and the
-concurrency advice below is the fix if a laptop runs out. A 21.9 s reel from phone footage was also stopped at frame 65 at concurrency 2 under
+concurrency setting below is the fix if a laptop runs out. A 21.9 s reel from phone footage was also stopped at frame 65 at concurrency 2 under
 2 GB, then rendered at concurrency 1 in 63 s.
 
-An owner's laptop has not been timed and may be slower. If the render runs out of memory, change `--concurrency=2` to `--concurrency=1` in `package.json`.
+An owner's laptop has not been timed and may be slower. Concurrency is set by the kit, not after a failure: `remotion.config.ts` uses 1 frame at a time under 12 GB of memory and 2 above, and `render.mjs` passes nothing of its own. A facilitator can fix it for one machine with the environment variable `GT_RENDER_CONCURRENCY` (a whole number from 1 to 8).
 
 ## Not yet tested
 - On a Mac or a Windows laptop. Only on Linux.
