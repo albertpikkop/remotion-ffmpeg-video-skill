@@ -4,8 +4,9 @@ description: >-
   Make and verify a first programmatic video with Remotion and FFmpeg, and check the
   file, not the exit code. Use when someone wants a video made for their business or
   product ("make a 30 second video for my diwali boxes", "ek chhota video banao", "a
-  reel", "a short", "an ad from my photos"), wants a video trimmed, joined, converted or
-  fixed, or wants a render checked. Starts with a preflight that gets a fresh machine
+  reel", "a short", "an ad from my photos"), wants a raw talking-head video edited into a
+  reel or ad with captions and effects ("Raw to Reel", "edit my recording like an ad"), wants
+  a video trimmed, joined, converted or fixed, or wants a render checked. Starts with a preflight that gets a fresh machine
   ready (FFmpeg, Node, Python, a Remotion project), reads BUSINESS-TRUTH.md for the
   facts, uses a beginner default contract (1080 by 1920, 30 fps, H.264, local review
   only) as labelled assumptions, asks at most three questions, tells before installing
@@ -151,6 +152,18 @@ old one is kept with its date) and `npm run cover`. Never delete or overwrite th
 `raw` clips or earlier renders. Never leave `"guide": true` on. Edit
 `reel.json`, not the code, unless they ask for a change the template cannot make. Show them
 every caption line to correct before the render.
+
+## Raw to Reel (advanced)
+
+For a raw talking-head video plus the person's own B-roll edited into a 30 to 50 s reel or ad
+with word-by-word captions and visible effects (raw vs edited wipe, picture-in-picture,
+letterbox, punch-in), read `references/raw-to-reel.md` first: the look, the lessons and the
+master prompt. Then copy `template/raw-to-reel` next to their class 2 `reel` folder and follow
+its `README.md`: build the spine piece by piece, check the edit with `npm run check`, render to a
+new name, then check the rendered file itself (cut table, black and frozen frames, loudness,
+contact sheets, screen crops), get a separate cold look, and freeze the final by its hash. Real
+footage only, never an empty box, never a cut inside a sentence, every private screen blurred
+(the person matte is macOS only), all text inside y 270 to 1248. Ask before every install.
 
 ## Stage 3: verify the file, not the exit code
 

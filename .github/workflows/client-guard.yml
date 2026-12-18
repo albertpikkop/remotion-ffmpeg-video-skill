@@ -20,6 +20,11 @@ jobs:
         run: python3 scripts/test_client_guard.py
       - name: Package check tests
         run: python3 scripts/test_check_package.py
+      - name: Raw to Reel tests (rules and tools; synthetic media only)
+        run: |
+          command -v ffmpeg >/dev/null || { sudo apt-get update -q && sudo apt-get install -y -q ffmpeg; }
+          node --test skills/remotion-ffmpeg-video/template/raw-to-reel/scripts/test-rules.mjs
+          python3 skills/remotion-ffmpeg-video/template/raw-to-reel/tools/test_tools.py
       - name: Check every commit in this push or pull request
         env:
           DENY: ${{ secrets.CLIENT_DENYLIST_TEXT }}

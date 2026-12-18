@@ -11,6 +11,7 @@ import zipfile
 from pathlib import Path
 
 T = "remotion-ffmpeg-video/template/reel-basic/"
+R = "remotion-ffmpeg-video/template/raw-to-reel/"
 files = [f for f in subprocess.run(["git", "ls-files", "-co", "--exclude-standard", "skills/remotion-ffmpeg-video"],
                                    capture_output=True, text=True, check=True).stdout.split() if "/evals/" not in f]
 tmp = Path(tempfile.mkdtemp())
@@ -56,6 +57,11 @@ cases = {
     "client marker in a code comment": (build("o", {T + "src/extra.ts": b"// zebra orchid 42\nexport {};\n"}), 1),
     "subtitle file in the template": (build("p", {T + "public/captions/clip.srt": b"1\n00:00:01,000 --> 00:00:02,000\nhello\n"}), 1),
     "cue timestamps in a template text file": (build("q", {T + "notes.md": b"00:00:01.000 --> 00:00:02.500 words\n"}), 1),
+    "raw-to-reel spine in public": (build("r1", {R + "public/spine.mp4": b"\0" * 100}), 1),
+    "raw-to-reel clip": (build("r2", {R + "public/clips/broll-1.mp4": b"\0" * 100}), 1),
+    "raw-to-reel edit notes in work/": (build("r3", {R + "work/notes.md": b"owner notes"}), 1),
+    "raw-to-reel words json": (build("r4", {R + "words.json": b'[{"text":"hi","start":0,"end":1}]'}), 1),
+    "raw-to-reel transcript in edit.example.json": (build("r5", replace={R + "edit.example.json": b'{"heard":"x","startMs":1}'}), 1),
     "caption index filled": (build("i", replace={T + "public/captions/index.json": b'{"1.mp4": []}'}), 1),
 }
 failed = 0

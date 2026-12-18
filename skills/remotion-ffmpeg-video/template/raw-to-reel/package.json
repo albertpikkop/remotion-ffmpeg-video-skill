@@ -1,0 +1,27 @@
+{
+  "name": "raw-to-reel",
+  "version": "1.0.0",
+  "private": true,
+  "description": "Raw to Reel: a raw talking-head phone video plus your own B-roll, edited into a 30 to 50 s vertical reel with word-by-word captions and visible editing effects.",
+  "scripts": {
+    "check": "node scripts/check-edit.mjs edit.json",
+    "test": "node --test scripts/test-rules.mjs",
+    "typecheck": "tsc --noEmit",
+    "studio": "remotion studio",
+    "words": "node scripts/words.mjs",
+    "render": "node scripts/render.mjs edit.json"
+  },
+  "dependencies": {
+    "@remotion/bundler": "4.0.550",
+    "@remotion/cli": "4.0.550",
+    "@remotion/install-whisper-cpp": "4.0.550",
+    "@remotion/renderer": "4.0.550",
+    "react": "19.2.0",
+    "react-dom": "19.2.0",
+    "remotion": "4.0.550"
+  },
+  "devDependencies": {
+    "@types/react": "19.2.0",
+    "typescript": "5.9.3"
+  }
+}

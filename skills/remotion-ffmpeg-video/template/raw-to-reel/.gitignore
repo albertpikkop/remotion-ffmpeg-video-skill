@@ -1,0 +1,13 @@
+node_modules/
+out/
+raw/
+work/
+frozen/
+edit.json
+words.json
+plan.json
+*.matte
+*.matte.json
+public/*.mp4
+public/clips/*.mp4
+public/fonts/*.ttf
