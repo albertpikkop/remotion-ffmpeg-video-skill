@@ -11,3 +11,4 @@ plan.json
 public/*.mp4
 public/clips/*.mp4
 public/fonts/*.ttf
+smoke-test/

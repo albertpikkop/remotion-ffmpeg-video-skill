@@ -8,7 +8,9 @@
   and the same dev packages as the installer (it was 4.0.550).
 - raw-to-reel: the same two changes. `remotion.config.ts` sets concurrency from memory (1 under 12 GB, 2 above),
   `GT_RENDER_CONCURRENCY` (1 to 8) overrides it in `scripts/render.mjs`, and the template moves to Remotion 4.0.546
-  and React 19.3.1. Not render-tested on this change (needs real footage).
+  and React 19.3.1.
+- raw-to-reel: `npm run smoke` (scripts/smoke-test.mjs), a render test with stand-in clips, like reel-basic's. `check-edit.mjs`
+  takes an optional `--public=DIR`.
 
 ## v0.5.0, 18 December 2026
 
