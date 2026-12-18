@@ -28,6 +28,13 @@ const browser = installedBrowser();
 const cli = join(dirname(createRequire(import.meta.url).resolve('@remotion/cli/package.json')), 'remotion-cli.js');
 const node = (file, ...rest) => spawnSync(process.execPath, [file, ...rest], {stdio: 'inherit'}).status === 0;
 
+// Concurrency: nothing is passed unless GT_RENDER_CONCURRENCY is set, so remotion.config.ts decides (memory based).
+const concurrency = cover ? [] : concurrencyArgs(process.env);
+if (concurrency === null) {
+  console.error(`GT_RENDER_CONCURRENCY must be a whole number from 1 to 8; it is "${process.env.GT_RENDER_CONCURRENCY}".`);
+  process.exit(1);
+}
+
 if (!existsSync(props)) {
   console.error(`No reel.json in ${dir}.`);
   process.exit(1);
@@ -39,13 +46,6 @@ if (!node(resolve('scripts/check-reel.mjs'), props)) {
 mkdirSync(outDir, {recursive: true});
 const target = join(outDir, cover ? 'cover.jpg' : 'reel.mp4');
 const fresh = candidateName(target);
-
-// Concurrency: nothing is passed unless GT_RENDER_CONCURRENCY is set, so remotion.config.ts decides (memory based).
-const concurrency = concurrencyArgs(process.env);
-if (concurrency === null) {
-  console.error(`GT_RENDER_CONCURRENCY must be a whole number from 1 to 8; it is "${process.env.GT_RENDER_CONCURRENCY}".`);
-  process.exit(1);
-}
 
 const common = [`--props=${props}`, `--public-dir=${join(dir, 'public')}`, `--browser-executable=${browser}`];
 const job = cover

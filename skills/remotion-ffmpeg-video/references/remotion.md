@@ -78,9 +78,9 @@ Start with representative stills or a short frame range. A complete review set n
 - each factual or numerical card; and
 - the last spoken line and final frame.
 
-Inspect those images, then render the candidate. The default concurrency already uses every
-core; on an 8 GB laptop that is what runs out of memory. If a render is unstable, lower the
-concurrency. Faster rendering is not useful if the browser memory becomes nondeterministic.
+Inspect those images, then render the candidate. Remotion's own default concurrency uses about half the cores; on an 8 GB laptop that can run out of memory.
+The reel-basic template sets it in `remotion.config.ts` (1 under 12 GB of memory, 2 above), and
+`GT_RENDER_CONCURRENCY=1` overrides it. If a render is unstable, lower the concurrency. Faster rendering is not useful if the browser memory becomes nondeterministic.
 
 ## Hybrid boundary with FFmpeg
 
