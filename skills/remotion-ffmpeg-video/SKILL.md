@@ -133,7 +133,7 @@ about the brief that nobody gave is an Assumption, written down, not a stop.
   them, or if you cannot see images, print their absolute paths and ask the person to look.
 - A graphics-only composition renders once, straight to H.264. A mezzanine is only for
   footage that FFmpeg will re-encode afterwards. If a render is unstable or runs out of
-  memory, lower the concurrency (reel-basic: set
+  memory, lower the concurrency (reel-basic and raw-to-reel: set
   `GT_RENDER_CONCURRENCY=1`); do not raise it.
 - Renders take minutes. Run them with a long timeout, and say so before starting.
 
