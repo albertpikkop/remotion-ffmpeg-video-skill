@@ -19,7 +19,7 @@ export function findBrowser(projectDir = '.') {
   const plat = remotionPlatform();
   const base = resolve(projectDir, 'node_modules/.remotion/chrome-headless-shell');
   if (!plat || !existsSync(base)) return null;
-  // Remotion 4.0.550 keeps one folder per version; some earlier 4.0 releases put the platform
+  // Remotion 4.0.546 keeps one folder per version; some earlier 4.0 releases put the platform
   // folder straight under the base. Look in both.
   const roots = [base, ...readdirSync(base).sort().reverse().map((v) => join(base, v))];
   for (const root of roots) {
