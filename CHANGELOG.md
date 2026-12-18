@@ -1,5 +1,34 @@
 # Changelog
 
+## v0.5.0, 18 December 2026
+
+- Raw to Reel, the advanced recipe after the class 2 reel: `references/raw-to-reel.md` (the look,
+  nine lessons, a master prompt the student fills in) and `template/raw-to-reel`, a Remotion
+  project. A raw talking-head video plus the student's own B-roll becomes a 30 to 50 s vertical
+  reel: word-by-word captions with the spoken word lit up, plain fact cards, an end card, and four
+  effects as components (raw vs edited wipe, picture-in-picture with running video, letterbox with
+  running video in the boxes, punch-in). The shots, words, cards and call to action are in
+  `edit.json`; the example is made up.
+- `npm run check` (and the composition itself) refuses an edit with a gap between shots, a still
+  picture or an empty box, text outside y 270 to 1248, a card over the eyes or mouth, a first word
+  after 1.5 s, a shot over 3 s with nothing changing, an effect outside 1.5 to 3 s, fewer than 3
+  kinds of effect, or less than 0.5 s after the last word. `npm run render` checks, then renders to
+  a new dated file with an already installed browser.
+- Tools, Python and FFmpeg only: `build_spine.py` (cut piece by piece, frame counts checked, sound
+  cut to the same length, joins written down), `outpoints.py` (is each piece cut in silence),
+  `cutcheck.py` (on the rendered file: no word cut, at least 150 ms after the last word, the voice
+  died away, 0.5 s at the end), `sheets.py` (contact sheets), `freeze.py` (read-only copy named by
+  its SHA-256). `scripts/words.mjs` gives word times with the whisper.cpp the class 2 reel
+  installed, and never downloads.
+- macOS only: `tools/mac/matte.swift` (Apple Vision person matte) and `tools/mac/blur_screen.py`
+  (blurs private screens behind the speaker, not the speaker; needs numpy and OpenCV, installed
+  only after a yes).
+- Tests: `npm test` (the rules) and `python3 tools/test_tools.py` (the tools on synthetic tones and
+  test patterns), both run in CI. Tested on an Apple silicon Mac with synthetic clips: a 31.5 s
+  render, the matte and the blur. Not yet tried on Windows or with real owner footage.
+- The release check allows the new template's code, documents and its own JSON, and refuses its
+  working folders (raw, out, work, frozen, node_modules), clips and fonts copied in.
+
 ## v0.4.0, 16 December 2026
 
 - `template/reel-basic`: a tested Remotion project for the Basic course class 2 reel. Phone

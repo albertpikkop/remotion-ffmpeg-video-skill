@@ -59,6 +59,10 @@ it, and ends with the noguess check.
 - `references/remotion.md` and `references/ffmpeg.md`: the composition rules and the media
   commands, written on one line with double quotes so they paste into Windows and Mac alike.
 - `scripts/media_audit.py`: probes and decodes a file; `PASS` only after a clean full decode.
+- `references/raw-to-reel.md` and `template/raw-to-reel`: **Raw to Reel**, the advanced recipe after
+  class 2. A raw talking-head video plus your own B-roll becomes a 30 to 50 s reel with word-by-word
+  captions and four editing effects (raw vs edited wipe, picture-in-picture, letterbox, punch-in),
+  a master prompt to fill in, and the checks on the rendered file.
 - `evals/`: the test asks and the checks used to grade it.
 
 ## Client text guard (contributors)
