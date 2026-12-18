@@ -15,6 +15,7 @@ import {createRequire} from 'node:module';
 import {dirname, join, resolve} from 'node:path';
 import {installedBrowser} from './browser.mjs';
 import {decodeAll} from './decode.mjs';
+import {concurrencyArgs} from './concurrency.mjs';
 import {candidateName, promote} from './keep.mjs';
 
 const args = process.argv.slice(2);
@@ -39,10 +40,17 @@ mkdirSync(outDir, {recursive: true});
 const target = join(outDir, cover ? 'cover.jpg' : 'reel.mp4');
 const fresh = candidateName(target);
 
+// Concurrency: nothing is passed unless GT_RENDER_CONCURRENCY is set, so remotion.config.ts decides (memory based).
+const concurrency = concurrencyArgs(process.env);
+if (concurrency === null) {
+  console.error(`GT_RENDER_CONCURRENCY must be a whole number from 1 to 8; it is "${process.env.GT_RENDER_CONCURRENCY}".`);
+  process.exit(1);
+}
+
 const common = [`--props=${props}`, `--public-dir=${join(dir, 'public')}`, `--browser-executable=${browser}`];
 const job = cover
   ? ['still', 'Cover', fresh, ...common, '--image-format=jpeg', '--jpeg-quality=90']
-  : ['render', 'Reel', fresh, ...common, '--concurrency=2', '--x264-preset=medium', '--crf=21', '--max-rate=4M',
+  : ['render', 'Reel', fresh, ...common, ...concurrency, '--x264-preset=medium', '--crf=21', '--max-rate=4M',
      '--buffer-size=8M', '--audio-bitrate=128k', '--color-space=bt709'];
 const t0 = Date.now();
 if (!node(cli, ...job)) {

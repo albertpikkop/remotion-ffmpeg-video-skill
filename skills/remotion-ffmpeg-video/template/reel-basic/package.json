@@ -7,7 +7,7 @@
     "setup": "remotion browser ensure && node scripts/transcribe.mjs --install-only",
     "smoke": "node scripts/smoke-test.mjs",
     "check": "node scripts/check-reel.mjs reel.json",
-    "test": "node --test scripts/test-timeline.mjs scripts/test-safety.mjs",
+    "test": "node --test scripts/test-timeline.mjs scripts/test-safety.mjs scripts/test-concurrency.mjs",
     "studio": "remotion studio",
     "stills": "node scripts/stills.mjs",
     "render": "node scripts/render.mjs",
@@ -18,17 +18,17 @@
     "lines": "node scripts/heard-lines.mjs"
   },
   "dependencies": {
-    "@remotion/bundler": "4.0.550",
-    "@remotion/cli": "4.0.550",
-    "@remotion/install-whisper-cpp": "4.0.550",
-    "@remotion/media": "4.0.550",
-    "@remotion/renderer": "4.0.550",
-    "react": "19.2.0",
-    "react-dom": "19.2.0",
-    "remotion": "4.0.550"
+    "@remotion/bundler": "4.0.546",
+    "@remotion/cli": "4.0.546",
+    "@remotion/install-whisper-cpp": "4.0.546",
+    "@remotion/media": "4.0.546",
+    "@remotion/renderer": "4.0.546",
+    "react": "19.3.1",
+    "react-dom": "19.3.1",
+    "remotion": "4.0.546"
   },
   "devDependencies": {
-    "@types/react": "19.2.0",
+    "@types/react": "19.3.0",
     "typescript": "5.9.3"
   }
 }
