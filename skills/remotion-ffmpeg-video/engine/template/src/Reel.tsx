@@ -1,0 +1,861 @@
+import React from 'react';
+import {
+  AbsoluteFill,
+  Easing,
+  OffthreadVideo,
+  Sequence,
+  continueRender,
+  delayRender,
+  interpolate,
+  spring,
+  staticFile,
+  useCurrentFrame,
+} from 'remotion';
+import type {CaptionSpec, EndCtaSpec, FactCardSpec, ReelProps, ShotSpec} from './types';
+
+const FONT = 'InterReel';
+const EDIT_GRADE = 'contrast(1.06) saturate(1.12) brightness(1.02)';
+
+let fontLoaded = false;
+const loadFont = () => {
+  if (fontLoaded || typeof document === 'undefined') return;
+  fontLoaded = true;
+  const h = delayRender('font');
+  const faces = [
+    new FontFace(FONT, `url(${staticFile('fonts/Inter-Bold.ttf')}) format('truetype')`, {weight: '700'}),
+    new FontFace(FONT, `url(${staticFile('fonts/Inter-ExtraBold.ttf')}) format('truetype')`, {weight: '800'}),
+    new FontFace(FONT, `url(${staticFile('fonts/Inter-Black.ttf')}) format('truetype')`, {weight: '900'}),
+  ];
+  Promise.all(faces.map((x) => x.load())).then((fs) => {
+    fs.forEach((x) => document.fonts.add(x));
+    continueRender(h);
+  });
+};
+
+const clamp = (v: number, lo: number, hi: number) => Math.max(lo, Math.min(hi, v));
+
+const faceAt = (keys: [number, number, number][], sec: number, w: number, h: number): [number, number] => {
+  if (!keys || keys.length === 0) return [w * 0.5, h * 0.44];
+  if (sec <= keys[0][0]) return [keys[0][1], keys[0][2]];
+  for (let i = 0; i < keys.length - 1; i++) {
+    const [t0, x0, y0] = keys[i];
+    const [t1, x1, y1] = keys[i + 1];
+    if (sec >= t0 && sec <= t1) {
+      const a = t1 === t0 ? 0 : (sec - t0) / (t1 - t0);
+      return [x0 + (x1 - x0) * a, y0 + (y1 - y0) * a];
+    }
+  }
+  const last = keys[keys.length - 1];
+  return [last[1], last[2]];
+};
+
+// Parse ==marked== spans OR explicit highlight phrases into styled runs
+const splitMarked = (text: string, highlights?: string[]): {s: string; hi: boolean}[] => {
+  if (text.includes('==')) {
+    const parts = text.split(/(==.+?==)/g);
+    const out: {s: string; hi: boolean}[] = [];
+    for (const part of parts) {
+      if (!part) continue;
+      if (part.startsWith('==') && part.endsWith('==') && part.length > 4) {
+        out.push({s: part.slice(2, -2), hi: true});
+      } else {
+        out.push({s: part, hi: false});
+      }
+    }
+    return out;
+  }
+  const his = highlights ?? [];
+  if (!his.length) return [{s: text, hi: false}];
+  const runs: {s: string; hi: boolean}[] = [];
+  let rest = text;
+  while (rest.length) {
+    let best = -1;
+    let bw = '';
+    for (const h of his) {
+      if (!h) continue;
+      const idx = rest.toLowerCase().indexOf(h.toLowerCase());
+      if (idx >= 0 && (best < 0 || idx < best)) {
+        best = idx;
+        bw = rest.slice(idx, idx + h.length);
+      }
+    }
+    if (best < 0) {
+      runs.push({s: rest, hi: false});
+      break;
+    }
+    if (best > 0) runs.push({s: rest.slice(0, best), hi: false});
+    runs.push({s: bw, hi: true});
+    rest = rest.slice(best + bw.length);
+  }
+  return runs;
+};
+
+const clipSrc = (clip?: string) => {
+  if (!clip) return '';
+  if (clip.startsWith('clips/')) return staticFile(clip);
+  return staticFile(clip.endsWith('.mp4') ? `clips/${clip}` : `clips/${clip}.mp4`);
+};
+
+// Raw vs Edited wipe x-position over normalized shot progress (0..1)
+const WIPE_KEYS: [number, number][] = [
+  [0.0, 1080],
+  [0.18, 1080],
+  [0.42, 540],
+  [0.72, 540],
+  [0.95, 0],
+];
+
+const wipeXAt = (localSec: number, durSec: number, width: number): number => {
+  const norm = durSec > 0 ? clamp(localSec / durSec, 0, 1) : 1;
+  for (let i = 0; i < WIPE_KEYS.length - 1; i++) {
+    const [a, xa] = WIPE_KEYS[i];
+    const [b, xb] = WIPE_KEYS[i + 1];
+    if (norm <= b) {
+      const x1080 = interpolate(norm, [a, b], [xa, xb], {
+        extrapolateLeft: 'clamp',
+        extrapolateRight: 'clamp',
+        easing: Easing.inOut(Easing.cubic),
+      });
+      return (x1080 / 1080) * width;
+    }
+  }
+  return 0;
+};
+
+export const Reel: React.FC<ReelProps> = (props) => {
+  loadFont();
+
+  const {
+    fps,
+    width,
+    height,
+    spineFile,
+    captionY,
+    faceTrack,
+    shots,
+    factCards,
+    captions,
+    endCta,
+    theme,
+  } = props;
+
+  const HI = theme?.highlight ?? '#ffe56b';
+  const INK = theme?.ink ?? '#18181b';
+  const PAPER = theme?.paper ?? '#f6f2e9';
+  const MUTED = theme?.muted ?? '#524e46';
+  const DARK = theme?.dark ?? '#0e1014';
+
+  const frame = useCurrentFrame();
+  const t = frame / fps;
+  const f = (sec: number) => Math.round(sec * fps);
+
+  const pop = (startFrame: number, dur = 7) =>
+    spring({
+      frame: Math.max(0, frame - startFrame),
+      fps,
+      config: {damping: 16, stiffness: 220, mass: 0.7},
+      durationInFrames: dur,
+    });
+
+  const activeShot = (): ShotSpec => {
+    for (let i = shots.length - 1; i >= 0; i--) {
+      if (t >= shots[i].t0 - 1e-4) return shots[i];
+    }
+    return shots[0];
+  };
+
+  const shot = activeShot();
+
+  const renderMarked = (text: string, highlights?: string[]) =>
+    splitMarked(text, highlights).map((r, i) =>
+      r.hi ? (
+        <span key={i} style={{background: HI, color: INK, padding: '2px 14px', borderRadius: 12}}>
+          {r.s}
+        </span>
+      ) : (
+        <React.Fragment key={i}>{r.s}</React.Fragment>
+      ),
+    );
+
+  // 1. Speaker full-screen layer (talking / end_hold / base for reverse PiP & wipe)
+  const renderSpeakerFull = (sShot: ShotSpec, grade?: string) => {
+    const startF = f(sShot.t0);
+    const dur = Math.max(1, f(sShot.t1) - startF);
+    const prog = clamp((frame - startF) / dur, 0, 1);
+    const s0 = sShot.scaleFrom ?? 1.24;
+    const s1 = sShot.scaleTo ?? s0;
+    const s = s0 + (s1 - s0) * prog;
+    const [fx, fy] = faceAt(faceTrack, t, width, height);
+    const tx = clamp((sShot.panX ?? width * 0.5) - fx * s, width - width * s, 0);
+    const ty = clamp((sShot.panY ?? 780) - fy * s, height - height * s, 0);
+
+    return (
+      <AbsoluteFill style={{overflow: 'hidden', background: DARK}}>
+        <div
+          style={{
+            position: 'absolute',
+            left: tx,
+            top: ty,
+            width,
+            height,
+            transform: `scale(${s})`,
+            transformOrigin: '0 0',
+            filter: grade,
+          }}
+        >
+          <OffthreadVideo src={staticFile(spineFile)} muted style={{width, height}} />
+        </div>
+      </AbsoluteFill>
+    );
+  };
+
+  // 2. Full-screen running B-roll + Speaker PiP
+  const renderBrollWithSpeakerPip = (sShot: ShotSpec) => {
+    const startF = f(sShot.t0);
+    const localF = frame - startF;
+    const dur = Math.max(1, f(sShot.t1) - startF);
+    const z = interpolate(localF, [0, dur], [sShot.zoomFrom ?? 1.04, sShot.zoomTo ?? 1.12], {
+      extrapolateLeft: 'clamp',
+      extrapolateRight: 'clamp',
+    });
+    const pIn = pop(startF + 2, 8);
+    const pOut = sShot.hidePipAt
+      ? interpolate(t, [sShot.hidePipAt - 0.22, sShot.hidePipAt], [1, 0], {
+          extrapolateLeft: 'clamp',
+          extrapolateRight: 'clamp',
+        })
+      : 1;
+    const p = Math.min(pIn, pOut);
+
+    const pw = 350;
+    const ph = 460;
+    const [fx, fy] = faceAt(faceTrack, t, width, height);
+    const k = sShot.pipScale ?? 1.16;
+    const left = clamp(pw / 2 - fx * k, pw - width * k, 0);
+    const top = clamp(ph * 0.36 - fy * k, ph - height * k, 0);
+    const sideStyle = sShot.pipSide === 'left' ? {left: 38} : {right: 38};
+    const originSide = sShot.pipSide === 'left' ? 'left center' : 'right center';
+
+    return (
+      <AbsoluteFill style={{background: DARK, overflow: 'hidden'}}>
+        <Sequence from={startF} durationInFrames={dur} layout="none">
+          <AbsoluteFill
+            style={{
+              transform: `translateY(${sShot.brollShiftY ?? 0}px) scale(${z})`,
+              transformOrigin: sShot.origin ?? '50% 50%',
+            }}
+          >
+            <OffthreadVideo src={clipSrc(sShot.clip)} muted style={{width, height}} />
+          </AbsoluteFill>
+        </Sequence>
+        <div
+          style={{
+            position: 'absolute',
+            left: 0,
+            right: 0,
+            bottom: 0,
+            height: 760,
+            background:
+              'linear-gradient(to top, rgba(10,12,16,0.68) 0%, rgba(10,12,16,0.22) 55%, rgba(10,12,16,0) 100%)',
+          }}
+        />
+        {p > 0.01 ? (
+          <div
+            style={{
+              position: 'absolute',
+              ...sideStyle,
+              top: sShot.pipTop ?? 520,
+              width: pw,
+              height: ph,
+              borderRadius: 34,
+              overflow: 'hidden',
+              border: '6px solid #ffffff',
+              boxShadow: '0 18px 44px rgba(0,0,0,0.52)',
+              transform: `scale(${0.75 + 0.25 * p})`,
+              transformOrigin: originSide,
+              opacity: p,
+              background: DARK,
+            }}
+          >
+            <div
+              style={{
+                position: 'absolute',
+                width,
+                height,
+                left,
+                top,
+                transform: `scale(${k})`,
+                transformOrigin: '0 0',
+              }}
+            >
+              <OffthreadVideo src={staticFile(spineFile)} muted style={{width, height}} />
+            </div>
+          </div>
+        ) : null}
+      </AbsoluteFill>
+    );
+  };
+
+  // 3. Reverse PiP: Running B-roll window over full-frame Speaker
+  const renderBrollPipWindow = (sShot: ShotSpec) => {
+    const startF = f(sShot.t0);
+    const localF = frame - startF;
+    const dur = Math.max(1, f(sShot.t1) - startF);
+    const p = pop(startF + 2, 8);
+    const z = interpolate(localF, [0, dur], [sShot.zoomFrom ?? 1.02, sShot.zoomTo ?? 1.1], {
+      extrapolateLeft: 'clamp',
+      extrapolateRight: 'clamp',
+    });
+    const pw = 355;
+    const ph = 485;
+    const sideStyle = sShot.pipSide === 'left' ? {left: 36} : {right: 36};
+    const originSide = sShot.pipSide === 'left' ? 'left center' : 'right center';
+
+    return (
+      <div
+        style={{
+          position: 'absolute',
+          ...sideStyle,
+          top: sShot.pipTop ?? 515,
+          width: pw,
+          height: ph,
+          borderRadius: 34,
+          overflow: 'hidden',
+          border: '6px solid #ffffff',
+          boxShadow: '0 18px 44px rgba(0,0,0,0.48)',
+          transform: `scale(${0.75 + 0.25 * p})`,
+          transformOrigin: originSide,
+          opacity: p,
+          background: DARK,
+        }}
+      >
+        <Sequence from={startF} durationInFrames={dur} layout="none">
+          <OffthreadVideo
+            src={clipSrc(sShot.clip)}
+            muted
+            style={{
+              position: 'absolute',
+              top: -(pw * (height / width) - ph) / 2,
+              left: 0,
+              width: pw,
+              height: pw * (height / width),
+              transform: `scale(${z})`,
+              transformOrigin: sShot.origin ?? '50% 50%',
+            }}
+          />
+        </Sequence>
+      </div>
+    );
+  };
+
+  // 4. Full-screen running B-roll (no PiP)
+  const renderBrollFull = (sShot: ShotSpec) => {
+    const startF = f(sShot.t0);
+    const localF = frame - startF;
+    const dur = Math.max(1, f(sShot.t1) - startF);
+    const z = interpolate(localF, [0, dur], [sShot.zoomFrom ?? 1.04, sShot.zoomTo ?? 1.12], {
+      extrapolateLeft: 'clamp',
+      extrapolateRight: 'clamp',
+    });
+    return (
+      <AbsoluteFill style={{background: DARK, overflow: 'hidden'}}>
+        <Sequence from={startF} durationInFrames={dur} layout="none">
+          <AbsoluteFill
+            style={{
+              transform: `translateY(${sShot.brollShiftY ?? 0}px) scale(${z})`,
+              transformOrigin: sShot.origin ?? '50% 50%',
+            }}
+          >
+            <OffthreadVideo src={clipSrc(sShot.clip)} muted style={{width, height}} />
+          </AbsoluteFill>
+        </Sequence>
+        <div
+          style={{
+            position: 'absolute',
+            left: 0,
+            right: 0,
+            bottom: 0,
+            height: 760,
+            background:
+              'linear-gradient(to top, rgba(10,12,16,0.68) 0%, rgba(10,12,16,0.22) 55%, rgba(10,12,16,0) 100%)',
+          }}
+        />
+      </AbsoluteFill>
+    );
+  };
+
+  // 5. 3-Box Running-Video Cinematic Letterbox (zero black/blank/blur boxes!)
+  const renderLetterbox3Box = (sShot: ShotSpec) => {
+    const LB_TOP = 470;
+    const LB_H = 540;
+    const LB_EDGE = 6;
+    const TOPBOX_H = LB_TOP - 8;
+    const BOTBOX_Y = LB_TOP + LB_H + 8;
+
+    const startF = f(sShot.t0);
+    const localF = frame - startF;
+    const dur = Math.max(1, f(sShot.t1) - startF);
+    const e = interpolate(localF, [0, 9], [0, 1], {
+      extrapolateLeft: 'clamp',
+      extrapolateRight: 'clamp',
+      easing: Easing.inOut(Easing.cubic),
+    });
+    const z = interpolate(localF, [0, dur], [sShot.zoomFrom ?? 1.02, sShot.zoomTo ?? 1.1], {
+      extrapolateLeft: 'clamp',
+      extrapolateRight: 'clamp',
+    });
+
+    const [fx, fy] = faceAt(faceTrack, t, width, height);
+    const topScale = sShot.topScale ?? 1.26;
+    const topLeft = clamp(width * 0.5 - fx * topScale, width - width * topScale, 0);
+    const topTop = clamp((sShot.topEyeY ?? 285) - fy * topScale, TOPBOX_H - height * topScale, 0);
+
+    const topBoxY = -(TOPBOX_H + LB_EDGE) * (1 - e);
+    const botBoxY = BOTBOX_Y + (height - BOTBOX_Y + LB_EDGE) * (1 - e);
+
+    return (
+      <AbsoluteFill style={{background: DARK, overflow: 'hidden'}}>
+        {/* Middle 2:1 running video behind sliding top & bottom boxes -> 0 dark frames during slide-in */}
+        <Sequence from={startF} durationInFrames={dur} layout="none">
+          <AbsoluteFill style={{overflow: 'hidden'}}>
+            <div
+              style={{
+                position: 'absolute',
+                left: 0,
+                top: sShot.midShiftY ?? -90,
+                width,
+                height,
+                transform: `scale(${z * 1.08})`,
+                transformOrigin: '50% 42%',
+              }}
+            >
+              <OffthreadVideo src={clipSrc(sShot.clip)} muted style={{width, height}} />
+            </div>
+          </AbsoluteFill>
+        </Sequence>
+
+        {/* Crisp dark seams */}
+        <div
+          style={{
+            position: 'absolute',
+            left: 0,
+            top: topBoxY + TOPBOX_H,
+            width,
+            height: LB_TOP - TOPBOX_H,
+            background: DARK,
+            opacity: e,
+          }}
+        />
+        <div
+          style={{
+            position: 'absolute',
+            left: 0,
+            top: LB_TOP + LB_H,
+            width,
+            height: BOTBOX_Y - LB_TOP - LB_H,
+            background: DARK,
+            opacity: e,
+          }}
+        />
+
+        {/* Top running-video box: speaker in sync */}
+        <div
+          style={{
+            position: 'absolute',
+            left: 0,
+            top: topBoxY,
+            width,
+            height: TOPBOX_H,
+            overflow: 'hidden',
+            borderBottom: `${LB_EDGE}px solid #ffffff`,
+            boxSizing: 'border-box',
+          }}
+        >
+          <div
+            style={{
+              position: 'absolute',
+              left: topLeft,
+              top: topTop,
+              width,
+              height,
+              transform: `scale(${topScale})`,
+              transformOrigin: '0 0',
+            }}
+          >
+            <OffthreadVideo src={staticFile(spineFile)} muted style={{width, height}} />
+          </div>
+        </div>
+
+        {/* Bottom running-video box: second B-roll clip */}
+        <div
+          style={{
+            position: 'absolute',
+            left: 0,
+            top: botBoxY,
+            width,
+            height: height - BOTBOX_Y,
+            overflow: 'hidden',
+            borderTop: `${LB_EDGE}px solid #ffffff`,
+            boxSizing: 'border-box',
+          }}
+        >
+          <Sequence from={startF} durationInFrames={dur} layout="none">
+            <div
+              style={{
+                position: 'absolute',
+                left: 0,
+                top: sShot.botShiftY ?? -390,
+                width,
+                height,
+                transform: `scale(${1.02 + 0.05 * (localF / dur)})`,
+                transformOrigin: '50% 45%',
+              }}
+            >
+              <OffthreadVideo src={clipSrc(sShot.clip2 || sShot.clip)} muted style={{width, height}} />
+            </div>
+          </Sequence>
+          <div
+            style={{
+              position: 'absolute',
+              left: 0,
+              right: 0,
+              bottom: 0,
+              height: 680,
+              background:
+                'linear-gradient(to top, rgba(10,12,16,0.68) 0%, rgba(10,12,16,0.22) 55%, rgba(10,12,16,0) 100%)',
+            }}
+          />
+        </div>
+      </AbsoluteFill>
+    );
+  };
+
+  // 6. Optional Raw vs Edited wipe (off by default unless shot.kind === 'raw_vs_edited_wipe')
+  const renderRawWipeOverlay = (sShot: ShotSpec) => {
+    const startF = f(sShot.t0);
+    const durF = Math.max(1, f(sShot.t1) - startF);
+    const localSec = (frame - startF) / fps;
+    const durSec = Math.max(0.1, sShot.t1 - sShot.t0);
+    const x = wipeXAt(localSec, durSec, width);
+    const rawShow =
+      interpolate(x, [240, 420], [0, 1], {extrapolateLeft: 'clamp', extrapolateRight: 'clamp'}) * pop(startF + 1, 6);
+    const editShow = interpolate(width - x, [300, 480], [0, 1], {
+      extrapolateLeft: 'clamp',
+      extrapolateRight: 'clamp',
+    });
+    const labelTop = captionY + 128;
+
+    const renderBadge = (label: string, hi: boolean, side: 'left' | 'right', show: number) => (
+      <div
+        style={{
+          position: 'absolute',
+          top: labelTop,
+          [side]: 32,
+          opacity: show,
+          transform: `scale(${0.85 + 0.15 * show})`,
+          transformOrigin: `${side} bottom`,
+        }}
+      >
+        <div
+          style={{
+            background: PAPER,
+            color: INK,
+            borderRadius: 20,
+            padding: '7px 24px',
+            fontFamily: FONT,
+            fontSize: 42,
+            fontWeight: 900,
+            lineHeight: 1.12,
+            boxShadow: '0 10px 30px rgba(0,0,0,0.42)',
+            whiteSpace: 'nowrap',
+          }}
+        >
+          {hi ? (
+            <span style={{background: HI, color: INK, padding: '2px 12px', borderRadius: 10}}>{label}</span>
+          ) : (
+            label
+          )}
+        </div>
+      </div>
+    );
+
+    const rawVideoSrc = sShot.rawClip ? clipSrc(sShot.rawClip) : staticFile(spineFile);
+
+    return (
+      <>
+        {x > 0.5 ? (
+          <AbsoluteFill style={{clipPath: `inset(0 ${width - x}px 0 0)`}}>
+            {sShot.rawClip ? (
+              <Sequence from={startF} durationInFrames={durF} layout="none">
+                <OffthreadVideo
+                  src={rawVideoSrc}
+                  muted
+                  style={{width, height, filter: 'saturate(0.86) contrast(0.95)'}}
+                />
+              </Sequence>
+            ) : (
+              <OffthreadVideo
+                src={rawVideoSrc}
+                muted
+                style={{width, height, filter: 'saturate(0.82) contrast(0.93) brightness(0.97)'}}
+              />
+            )}
+          </AbsoluteFill>
+        ) : null}
+        {x > 0.5 && x < width - 0.5 ? (
+          <div
+            style={{
+              position: 'absolute',
+              top: 0,
+              left: x - 4,
+              width: 8,
+              height,
+              background: '#ffffff',
+              boxShadow: '0 0 18px rgba(0,0,0,0.55)',
+            }}
+          />
+        ) : null}
+        {rawShow > 0.01 ? renderBadge(sShot.wipeRawLabel ?? 'Raw', false, 'left', rawShow) : null}
+        {editShow > 0.01 ? renderBadge(sShot.wipeEditedLabel ?? 'Edited', true, 'right', editShow) : null}
+      </>
+    );
+  };
+
+  // 7. Warm cream editorial Fact Card
+  const renderFactCard = (card: FactCardSpec, idx: number) => {
+    const s = f(card.t0);
+    const e = f(card.t1);
+    if (frame < s || frame >= e) return null;
+    const p = pop(s, 8);
+    const out = interpolate(frame, [e - 4, e], [1, 0], {extrapolateLeft: 'clamp', extrapolateRight: 'clamp'});
+    return (
+      <div
+        key={`card-${idx}`}
+        style={{
+          position: 'absolute',
+          top: card.top ?? 282,
+          left: 0,
+          width,
+          display: 'flex',
+          justifyContent: 'center',
+          opacity: Math.min(p, out),
+          transform: `translateY(${(1 - p) * -14}px) scale(${0.92 + 0.08 * p})`,
+          transformOrigin: 'center top',
+        }}
+      >
+        <div
+          style={{
+            background: PAPER,
+            color: INK,
+            borderRadius: 28,
+            padding: '15px 34px 17px',
+            fontFamily: FONT,
+            boxShadow: '0 16px 42px rgba(0,0,0,0.34)',
+            textAlign: 'center',
+            maxWidth: 940,
+            border: '2px solid rgba(255,255,255,0.7)',
+          }}
+        >
+          {card.kicker ? (
+            <div
+              style={{
+                fontSize: 27,
+                fontWeight: 800,
+                letterSpacing: 2.2,
+                textTransform: 'uppercase',
+                color: MUTED,
+                marginBottom: 5,
+                whiteSpace: 'nowrap',
+              }}
+            >
+              {card.kicker}
+            </div>
+          ) : null}
+          <div style={{fontSize: 48, fontWeight: 900, lineHeight: 1.14, color: INK, whiteSpace: 'nowrap'}}>
+            {renderMarked(card.headline, card.highlights)}
+          </div>
+          {card.sub ? (
+            <div
+              style={{
+                fontSize: 32,
+                fontWeight: 700,
+                color: MUTED,
+                marginTop: 5,
+                lineHeight: 1.15,
+                whiteSpace: 'nowrap',
+              }}
+            >
+              {card.sub}
+            </div>
+          ) : null}
+        </div>
+      </div>
+    );
+  };
+
+  // 8. Dark-pill kinetic captions
+  const renderCaptions = () => {
+    let active: CaptionSpec | null = null;
+    for (let i = 0; i < captions.length; i++) {
+      if (t >= captions[i].t0 && t < captions[i].t1) {
+        active = captions[i];
+        break;
+      }
+    }
+    if (!active) return null;
+
+    let clipLeft = 0;
+    if (shot.kind === 'raw_vs_edited_wipe') {
+      const x = wipeXAt(t - shot.t0, Math.max(0.1, shot.t1 - shot.t0), width);
+      if (width - x < 280) return null;
+      clipLeft = x;
+    }
+
+    const p = pop(f(active.t0), 5);
+    const len = active.text.length;
+    const size = len > 29 ? 46 : len > 25 ? 52 : len > 21 ? 58 : 66;
+    const runs = splitMarked(active.text, active.highlights);
+
+    return (
+      <AbsoluteFill style={{clipPath: clipLeft > 0 ? `inset(0 0 0 ${clipLeft}px)` : undefined}}>
+        <div
+          style={{
+            position: 'absolute',
+            top: captionY,
+            left: 40,
+            width: width - 80,
+            display: 'flex',
+            justifyContent: 'center',
+            transform: `scale(${0.92 + 0.08 * p})`,
+            opacity: Math.min(1, 0.55 + p),
+          }}
+        >
+          <div
+            style={{
+              background: 'rgba(14, 16, 20, 0.80)',
+              borderRadius: 24,
+              padding: '13px 28px 15px',
+              textAlign: 'center',
+              fontFamily: FONT,
+              fontWeight: 900,
+              fontSize: size,
+              lineHeight: 1.16,
+              letterSpacing: -0.5,
+              color: '#ffffff',
+              boxShadow: '0 10px 30px rgba(0,0,0,0.45)',
+              whiteSpace: 'nowrap',
+            }}
+          >
+            {runs.map((r, i) => (
+              <span key={i} style={{color: r.hi ? HI : '#ffffff'}}>
+                {r.s}
+              </span>
+            ))}
+          </div>
+        </div>
+      </AbsoluteFill>
+    );
+  };
+
+  // 9. Editorial End CTA card
+  const renderEndCta = (cta?: EndCtaSpec | null) => {
+    if (!cta || !cta.enabled) return null;
+    const st = f(cta.start_s);
+    if (frame < st) return null;
+    const p = pop(st, 9);
+    return (
+      <div
+        style={{
+          position: 'absolute',
+          top: cta.top ?? 282,
+          left: 0,
+          width,
+          display: 'flex',
+          justifyContent: 'center',
+          opacity: p,
+          transform: `translateY(${(1 - p) * -16}px) scale(${0.92 + 0.08 * p})`,
+          transformOrigin: 'center top',
+        }}
+      >
+        <div
+          style={{
+            background: PAPER,
+            color: INK,
+            borderRadius: 30,
+            padding: '20px 38px 22px',
+            fontFamily: FONT,
+            boxShadow: '0 18px 48px rgba(0,0,0,0.42)',
+            textAlign: 'center',
+            width: 920,
+            border: '3px solid #ffffff',
+          }}
+        >
+          {cta.badge ? (
+            <div
+              style={{
+                display: 'inline-block',
+                background: INK,
+                color: HI,
+                fontSize: 26,
+                fontWeight: 900,
+                letterSpacing: 2,
+                padding: '6px 20px',
+                borderRadius: 999,
+                textTransform: 'uppercase',
+                marginBottom: 10,
+              }}
+            >
+              {cta.badge}
+            </div>
+          ) : null}
+          <div style={{fontSize: 52, fontWeight: 900, lineHeight: 1.14, color: INK, whiteSpace: 'nowrap'}}>
+            {renderMarked(cta.title, cta.highlights)}
+          </div>
+          {cta.phone ? (
+            <div
+              style={{
+                fontSize: 40,
+                fontWeight: 900,
+                color: INK,
+                marginTop: 12,
+                letterSpacing: -0.4,
+                whiteSpace: 'nowrap',
+              }}
+            >
+              {cta.phone}
+            </div>
+          ) : null}
+          {cta.handle ? (
+            <div style={{fontSize: 31, fontWeight: 700, color: MUTED, marginTop: 7, whiteSpace: 'nowrap'}}>
+              {cta.handle}
+            </div>
+          ) : null}
+        </div>
+      </div>
+    );
+  };
+
+  const isPipOverBroll = shot.kind === 'pip_speaker_over_broll';
+  const isBrollOverSpeaker = shot.kind === 'pip_broll_over_speaker';
+
+  return (
+    <AbsoluteFill style={{background: DARK}}>
+      {isPipOverBroll
+        ? renderBrollWithSpeakerPip(shot)
+        : shot.kind === 'letterbox_3box'
+          ? renderLetterbox3Box(shot)
+          : shot.kind === 'broll_full'
+            ? renderBrollFull(shot)
+            : shot.kind === 'raw_vs_edited_wipe'
+              ? renderSpeakerFull(shot, EDIT_GRADE)
+              : renderSpeakerFull(shot)}
+
+      {isBrollOverSpeaker ? renderBrollPipWindow(shot) : null}
+      {shot.kind === 'raw_vs_edited_wipe' ? renderRawWipeOverlay(shot) : null}
+
+      {factCards.map((c, idx) => renderFactCard(c, idx))}
+      {renderEndCta(endCta)}
+      {renderCaptions()}
+    </AbsoluteFill>
+  );
+};

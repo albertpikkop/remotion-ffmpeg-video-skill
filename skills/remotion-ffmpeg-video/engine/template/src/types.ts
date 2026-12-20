@@ -1,0 +1,86 @@
+export type ShotKind =
+  | 'talking'
+  | 'pip_speaker_over_broll'
+  | 'pip_broll_over_speaker'
+  | 'letterbox_3box'
+  | 'raw_vs_edited_wipe'
+  | 'broll_full'
+  | 'end_hold';
+
+export type ShotSpec = {
+  t0: number;
+  t1: number;
+  kind: ShotKind;
+  scaleFrom?: number;
+  scaleTo?: number;
+  panX?: number;
+  panY?: number;
+  clip?: string;
+  clip2?: string;
+  rawClip?: string;
+  zoomFrom?: number;
+  zoomTo?: number;
+  origin?: string;
+  brollShiftY?: number;
+  midShiftY?: number;
+  botShiftY?: number;
+  topEyeY?: number;
+  topScale?: number;
+  hidePipAt?: number;
+  pipSide?: 'right' | 'left';
+  pipTop?: number;
+  pipScale?: number;
+  wipeRawLabel?: string;
+  wipeEditedLabel?: string;
+};
+
+export type FactCardSpec = {
+  t0: number;
+  t1: number;
+  kicker?: string;
+  headline: string;
+  highlights?: string[];
+  sub?: string;
+  top?: number;
+};
+
+export type CaptionSpec = {
+  t0: number;
+  t1: number;
+  text: string;
+  highlights?: string[];
+};
+
+export type EndCtaSpec = {
+  enabled: boolean;
+  start_s: number;
+  badge?: string;
+  title: string;
+  highlights?: string[];
+  phone?: string;
+  handle?: string;
+  top?: number;
+};
+
+export type ThemeSpec = {
+  highlight?: string;
+  ink?: string;
+  paper?: string;
+  muted?: string;
+  dark?: string;
+};
+
+export type ReelProps = {
+  fps: number;
+  width: number;
+  height: number;
+  durationInFrames: number;
+  spineFile: string;
+  captionY: number;
+  faceTrack: [number, number, number][];
+  shots: ShotSpec[];
+  factCards: FactCardSpec[];
+  captions: CaptionSpec[];
+  endCta?: EndCtaSpec | null;
+  theme?: ThemeSpec;
+};

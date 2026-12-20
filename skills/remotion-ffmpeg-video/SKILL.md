@@ -5,7 +5,8 @@ description: >-
   file, not the exit code. Use when someone wants a video made for their business or
   product ("make a 30 second video for my diwali boxes", "ek chhota video banao", "a
   reel", "a short", "an ad from my photos"), wants a raw talking-head video edited into a
-  reel or ad with captions and effects ("Raw to Reel", "edit my recording like an ad"), wants
+  reel or ad with captions and effects ("Raw to Reel", "edit my recording like an ad")
+  via the single script-first engine/raw_to_reel.py CLI and locked Remotion template, wants
   a video trimmed, joined, converted or fixed, or wants a render checked. Starts with a preflight that gets a fresh machine
   ready (FFmpeg, Node, Python, a Remotion project), reads BUSINESS-TRUTH.md for the
   facts, uses a beginner default contract (1080 by 1920, 30 fps, H.264, local review
@@ -154,17 +155,67 @@ old one is kept with its date) and `npm run cover`. Never delete or overwrite th
 `reel.json`, not the code, unless they ask for a change the template cannot make. Show them
 every caption line to correct before the render.
 
-## Raw to Reel (advanced)
+## Raw to Reel (single script-first standard: `engine/raw_to_reel.py`)
 
-For a raw talking-head video plus the person's own B-roll edited into a 30 to 50 s reel or ad
-with word-by-word captions and visible effects (raw vs edited wipe, picture-in-picture,
-letterbox, punch-in), read `references/raw-to-reel.md` first: the look, the lessons and the
-master prompt. Then copy `template/raw-to-reel` next to their class 2 `reel` folder and follow
-its `README.md`: build the spine piece by piece, check the edit with `npm run check`, render to a
-new name, then check the rendered file itself (cut table, black and frozen frames, loudness,
-contact sheets, screen crops), get a separate cold look, and freeze the final by its hash. Real
-footage only, never an empty box, never a cut inside a sentence, every private screen blurred
-(the person matte is macOS only), all text inside y 270 to 1248. Ask before every install.
+For a raw talking-head video plus the person's own B-roll edited into a vertical 1080x1920 reel
+or ad with kinetic captions, fact cards, end CTA, and visual effects (talking punch-in, B-roll
+plus speaker PiP, reverse B-roll PiP, 3-box running letterbox, optional raw vs edited wipe),
+use **`engine/raw_to_reel.py`** next to this file as the single script-first standard (details in
+`engine/README.md` and `references/raw-to-reel.md`). Never write per-reel spine builders,
+`Reel.tsx` compositions, blur scripts, or QA scripts from scratch: express every editorial
+decision in one compact `edit-plan.json`.
+
+### Rules that never bend (Raw-to-Reel engine)
+
+- **Upgrade the shared engine, never fork per reel:** Every new video effect or editing
+  capability must be added directly into `engine/raw_to_reel.py`, the locked Remotion template
+  (`engine/template/`), and this shared skill. Never write custom one-off Remotion or FFmpeg
+  code per reel; always keep AI usage to the small `edit-plan.json` plan and one preview image
+  check.
+- **Multi-machine rule:** Heavy video editing and rendering always run on the local MacBook or
+  workstation, never on low-RAM production servers.
+- **Zero downloads during renders:** Never run `npm install`, `pip install`, or `brew install`
+  during a reel build. Reuse the machine's local Python venv (`RAW_TO_REEL_PYTHON`) and Remotion
+  `node_modules` (`RAW_TO_REEL_NODE_MODULES` or `engine/.cache/node_modules`). On a fresh
+  machine that has not yet cached Whisper `large-v3`, ask first and opt in once via
+  `RAW_TO_REEL_ALLOW_WHISPER_DOWNLOAD=1`.
+- **Never edit `engine/template/src/Reel.tsx` per reel.** All cuts, shots, cards, captions,
+  privacy blur regions, banned terms, and CTAs live in `edit-plan.json`.
+- **Cut safety:** Always pick cut boundaries from `intake.json -> cut_candidates_ge_150ms`
+  (`safe_cut_s`) so every post-render Whisper cut gap is `>= 150 ms` and `end_hold_s >= 1.2`.
+- **Safe zones:** Keep `fact_cards[].top` inside `280..470` (or `1018..1120` during
+  `letterbox_3box`) and `caption_y` inside `1230..1360`.
+- **Client reel default:** Keep `raw_vs_edited_wipe` off for client reels unless a before/after
+  demo wipe is explicitly requested. Real footage only, never an empty or blurred filler box,
+  every private screen blurred behind the person matte (macOS Apple Vision via `matte.swift`).
+- **Local render only:** Never upload, publish, schedule, or overwrite an existing frozen MP4.
+
+### The 2-turn AI workflow
+
+**Turn 1 (Intake and `edit-plan.json`):**
+
+1. Run `probe-transcribe` on the raw talking-head video:
+   `python3 "<this skill's folder>/engine/raw_to_reel.py" probe-transcribe --input "<raw.mov>" --out "<workdir>" --prompt "<domain terms>"`
+2. Read `<workdir>/intake.json` and view `<workdir>/intake-grid.png` (1 single image with 200px
+   `y` ruler ticks) to choose clean cuts from `cut_candidates_ge_150ms`, set `privacy_blur.regions`
+   or `pieces[].crop` if any screen or overlay must be hidden, list forbidden competitor names or
+   old numbers in `banned_terms`, and write `<workdir>/edit-plan.json` (structural reference:
+   `engine/examples/sample-reel-plan.json`).
+3. Run fast fail-fast validation (`< 1 s`, stdlib only):
+   `python3 "<this skill's folder>/engine/raw_to_reel.py" validate-plan --plan "<workdir>/edit-plan.json" --assets-dir "<sources_dir>"`
+
+**Turn 2 (Deterministic render, automated QA, and 1-image sign-off):**
+
+1. Run `render`:
+   `python3 "<this skill's folder>/engine/raw_to_reel.py" render --plan "<workdir>/edit-plan.json" --assets-dir "<sources_dir>" --out "<workdir>" --concurrency 2 --freeze-dir "<frozen_dir>"`
+2. Read `<workdir>/qa-report.json` and confirm `"status": "PASS"` across all 7 automated gates
+   (ffprobe/bt709/faststart/sync/GPS, loudness, blackdetect, freezedetect, Whisper cut gaps, end
+   hold, banned terms).
+3. View the single 6-frame preview PNG (`qa_report.preview_png`) to confirm framing, legibility,
+   safe zones, and zero visual defects.
+
+(The standalone `template/raw-to-reel` Remotion starter remains available as a learning reference
+for students inspecting the underlying components; production reels always use `engine/raw_to_reel.py`.)
 
 ## Stage 3: verify the file, not the exit code
 

@@ -1,0 +1,17 @@
+# Python & caches
+__pycache__/
+*.pyc
+.pytest_cache/
+
+# Local Remotion node_modules (APFS-cloned on demand, never committed)
+node_modules/
+template/node_modules/
+.cache/
+
+# Temp workdirs / test renders
+work/
+out/
+*.mp4
+*.mov
+*.wav
+*.matte

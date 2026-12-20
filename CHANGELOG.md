@@ -2,6 +2,16 @@
 
 ## Unreleased
 
+- `engine/raw_to_reel.py` (single script-first Raw-to-Reel standard): adds the reusable
+  JSON-driven CLI engine (`raw_to_reel.py`, `schema.py`, `spine.py`, `qa.py`, `privacy_blur.py`,
+  `remotion_env.py`, macOS Apple Vision `matte.swift`, locked Remotion `engine/template/`,
+  `examples/sample-reel-plan.json`, bundled Inter Bold/ExtraBold/Black TTFs + `Inter-OFL.txt`,
+  and `tests/test_engine.py`). Replaces per-reel custom Remotion/FFmpeg coding with a 2-turn AI
+  workflow (Turn 1: `probe-transcribe`, `edit-plan.json`, `< 1 s` `validate-plan`; Turn 2:
+  deterministic `render`, 7-gate `qa-report.json`, 1-image 6-frame preview PNG, atomic `chmod 444`
+  freeze). Heavy rendering stays on local Mac/workstation hardware, never low-RAM servers.
+  Updated `SKILL.md`, `README.md`, `references/raw-to-reel.md`, `scripts/check_package.py`,
+  `scripts/release-assets.sha256`, `scripts/test_check_package.py`, and CI workflow.
 - reel-basic: the render's concurrency is no longer hardcoded to 2 in `scripts/render.mjs`. `remotion.config.ts` sets it
   from memory (1 under 12 GB, 2 above) and `GT_RENDER_CONCURRENCY` (1 to 8) overrides it; `scripts/test-concurrency.mjs`
   checks both. The kit's laptop installer pins the same Remotion, so reel-basic now uses Remotion 4.0.546, React 19.3.1

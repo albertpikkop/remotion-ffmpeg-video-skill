@@ -30,14 +30,19 @@ import client_guard  # noqa: E402
 
 T = "remotion-ffmpeg-video/template/reel-basic/"
 R = "remotion-ffmpeg-video/template/raw-to-reel/"
+E = "remotion-ffmpeg-video/engine/"
 TEXT_EXT = {".md", ".mjs", ".js", ".py", ".ts", ".tsx", ".sh", ".txt", ".yaml", ".yml", ".swift"}
 TEXT_NAMES = {".gitignore", ".gitkeep"}
 client_guard_text = TEXT_EXT | {".json", ".srt", ".vtt", ".csv", ".tsv"}
 JSON_FILES = {T + "package.json", T + "package-lock.json", T + "tsconfig.json", T + "reel.json",
               T + "scripts/smoke-reel.json", T + "public/captions/index.json",
-              R + "package.json", R + "tsconfig.json", R + "edit.example.json"}
+              R + "package.json", R + "tsconfig.json", R + "edit.example.json",
+              E + "examples/sample-reel-plan.json",
+              E + "template/package.json", E + "template/tsconfig.json"}
 WORK_DIRS = ("raw/", "out/", "smoke-test/", "whisper/", "node_modules/")
 R_WORK_DIRS = ("raw/", "out/", "work/", "frozen/", "node_modules/")
+E_WORK_DIRS = (".cache/", ".venv/", "venv/", "__pycache__/", "work/", "out/", "qc/", "frozen/",
+               "node_modules/", "template/node_modules/")
 SAMPLE_CLIPS = {"1.mp4", "2.mp4", "3a.mp4", "3b.mp4", "4.mp4", "5.mp4"}
 
 
@@ -75,7 +80,10 @@ def main():
         if any(n.startswith(R + d) for d in R_WORK_DIRS):
             bad.append(f"{n}: from a working folder ({n[len(R):].split('/')[0]}/ holds an owner's footage, renders or tools)")
             continue
-        if n.startswith((T + "public/clips/", R + "public/clips/", R + "public/fonts/")) and p.name != ".gitkeep":
+        if any(n.startswith(E + d) for d in E_WORK_DIRS) or "__pycache__/" in n or p.suffix.lower() == ".pyc":
+            bad.append(f"{n}: from a working or cache folder in the engine")
+            continue
+        if n.startswith((T + "public/clips/", R + "public/clips/", R + "public/fonts/", E + "template/public/clips/")) and p.name != ".gitkeep":
             bad.append(f"{n}: a clip, manifest or copied font in a working public folder")
             continue
         if p.suffix.lower() == ".wav":

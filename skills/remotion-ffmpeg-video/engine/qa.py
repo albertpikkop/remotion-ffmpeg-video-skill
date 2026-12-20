@@ -1,0 +1,500 @@
+"""Automated post-render QA on rendered MP4 + 6-frame preview PNG + optional chmod 444 freeze."""
+from __future__ import annotations
+
+import hashlib
+import json
+import os
+import re
+import shutil
+import struct
+import subprocess
+import tempfile
+from pathlib import Path
+from typing import Any
+
+import numpy as np
+from PIL import Image, ImageDraw, ImageFont
+
+from schema import get_banned_terms
+
+ENGINE_DIR = Path(__file__).resolve().parent
+FONT_BOLD = ENGINE_DIR / "template" / "public" / "fonts" / "Inter-Bold.ttf"
+FONT_BLACK = ENGINE_DIR / "template" / "public" / "fonts" / "Inter-Black.ttf"
+
+
+def _run(cmd: list[str]) -> tuple[str, str]:
+    res = subprocess.run(cmd, capture_output=True, text=True)
+    if res.returncode != 0:
+        raise RuntimeError(f"CMD FAILED: {' '.join(cmd[:10])}\n{res.stderr[-2000:]}")
+    return res.stdout, res.stderr
+
+
+def check_faststart_moov_first(mp4_path: Path) -> bool:
+    """Parse top-level ISO BMFF / MP4 boxes and verify 'moov' appears before 'mdat'."""
+    moov_pos: int | None = None
+    mdat_pos: int | None = None
+    size = mp4_path.stat().st_size
+    with mp4_path.open("rb") as fh:
+        pos = 0
+        while pos + 8 <= size:
+            fh.seek(pos)
+            header = fh.read(8)
+            if len(header) < 8:
+                break
+            box_size, box_type = struct.unpack(">I4s", header)
+            if box_size == 1:
+                ext = fh.read(8)
+                if len(ext) < 8:
+                    break
+                box_size = struct.unpack(">Q", ext)[0]
+            elif box_size == 0:
+                box_size = size - pos
+            if box_size < 8:
+                break
+            if box_type == b"moov" and moov_pos is None:
+                moov_pos = pos
+            elif box_type == b"mdat" and mdat_pos is None:
+                mdat_pos = pos
+            if moov_pos is not None and mdat_pos is not None:
+                break
+            pos += box_size
+    return moov_pos is not None and (mdat_pos is None or moov_pos < mdat_pos)
+
+
+def evaluate_cut_gaps(
+    cut_times_s: list[float],
+    words: list[dict[str, Any]],
+    rms_db: np.ndarray,
+    floor_db: float,
+    dur_s: float,
+    min_cut_gap_ms: int = 150,
+    min_end_hold_s: float = 0.5,
+) -> dict[str, Any]:
+    """Pure, unit-testable cut-gap + acoustic tail + end-hold evaluator."""
+    def wmax(a: float, b: float) -> float:
+        if len(rms_db) == 0:
+            return floor_db
+        i0 = max(0, int(a * 100))
+        i1 = max(i0 + 1, min(len(rms_db), int(b * 100)))
+        return float(np.max(rms_db[i0:i1]))
+
+    def acoustic_last_speech(before_t: float) -> float:
+        if len(rms_db) == 0:
+            return 0.0
+        # Start strictly before the cut timestamp so post-cut audio never leaks into pre-cut gap
+        idx = min(len(rms_db) - 1, max(0, int(before_t * 100) - 1))
+        while idx > 0 and rms_db[idx] < floor_db + 9.0:
+            idx -= 1
+        return idx / 100.0
+
+    cuts_rep: list[dict[str, Any]] = []
+    for i, c in enumerate(cut_times_s, 1):
+        # Words strictly ending at/before the cut vs words ending after the cut
+        before = [w for w in words if float(w["e"]) <= c + 1e-4]
+        after = [w for w in words if float(w["e"]) > c + 1e-4]
+        lw = before[-1] if before else None
+        nw = after[0] if after else None
+
+        ac_end = acoustic_last_speech(c)
+        ac_gap_ms = int(round((c - ac_end) * 1000))
+        tail_db = float(round(wmax(c - 0.06, c) - floor_db, 1))
+        head_db = float(round(wmax(c, c + 0.03) - floor_db, 1))
+
+        gap_ms = int(round((c - float(lw["e"])) * 1000)) if lw else None
+        post_ms = int(round((max(c, float(nw["s"])) - c) * 1000)) if nw else None
+        passed = bool(gap_ms is not None and gap_ms >= min_cut_gap_ms)
+        cuts_rep.append({
+            "cut": i,
+            "cut_time_s": float(c),
+            "last_word": lw["w"] if lw else "",
+            "last_word_end_s": float(lw["e"]) if lw else None,
+            "whisper_gap_ms": gap_ms,
+            "acoustic_end_s": round(ac_end, 3),
+            "acoustic_gap_ms": ac_gap_ms,
+            "next_word": nw["w"] if nw else "",
+            "next_word_start_s": float(nw["s"]) if nw else None,
+            "post_cut_gap_ms": post_ms,
+            "tail_above_floor_db": tail_db,
+            "head_above_floor_db": head_db,
+            "pass": passed,
+        })
+
+    last_w = words[-1] if words else {"w": "", "e": 0.0}
+    end_ac = acoustic_last_speech(dur_s)
+    end_tail_whisper_s = float(round(dur_s - float(last_w["e"]), 3))
+    end_tail_acoustic_s = float(round(dur_s - end_ac, 3))
+    end_hold_pass = bool(end_tail_whisper_s >= min_end_hold_s)
+
+    return {
+        "cuts": cuts_rep,
+        "all_cuts_pass": all(c["pass"] for c in cuts_rep),
+        "final_word": last_w["w"],
+        "final_word_end_s": float(last_w["e"]),
+        "end_tail_whisper_s": end_tail_whisper_s,
+        "end_tail_acoustic_s": end_tail_acoustic_s,
+        "end_hold_pass": end_hold_pass,
+    }
+
+
+def check_banned_terms_text(full_text: str, banned_terms: list[str]) -> dict[str, int]:
+    """Count case-insensitive occurrences of each banned term in transcript text."""
+    return {
+        term: len(re.findall(re.escape(term), full_text, flags=re.IGNORECASE))
+        for term in banned_terms
+    }
+
+
+def _default_preview_picks(plan: dict[str, Any], dur_s: float) -> list[tuple[float, str]]:
+    """Choose 6 representative timestamps from shots + End CTA if qa.preview_picks is omitted."""
+    shots = plan.get("shots") or []
+    picks: list[tuple[float, str]] = []
+    if shots:
+        picks.append((min(0.5, dur_s * 0.05), "Opening Hook"))
+        kind_labels = {
+            "pip_speaker_over_broll": "B-roll + Speaker PiP",
+            "pip_broll_over_speaker": "Speaker + B-roll PiP",
+            "letterbox_3box": "3-Box Running Letterbox",
+            "raw_vs_edited_wipe": "Raw | Edited Wipe",
+            "broll_full": "Full-Screen B-roll",
+        }
+        for s in shots:
+            k = s.get("kind")
+            if k in kind_labels and len(picks) < 5:
+                mid = round((float(s["t0"]) + float(s["t1"])) / 2.0, 2)
+                if all(abs(mid - p[0]) > 1.0 for p in picks):
+                    picks.append((min(mid, dur_s - 0.2), kind_labels[k]))
+    while len(picks) < 5:
+        frac = (len(picks) + 1) / 6.0
+        ts = round(max(0.2, min(dur_s - 0.5, dur_s * frac)), 1)
+        picks.append((ts, f"Mid Frame {len(picks)}"))
+    picks = picks[:5]
+    picks.append((round(max(0.2, dur_s - 0.9), 1), "End CTA"))
+    picks.sort(key=lambda x: x[0])
+    return picks
+
+
+def build_preview_sheet(
+    mp4_path: Path,
+    out_png: Path,
+    title_header: str,
+    picks: list[tuple[float, str]],
+    tmp_dir: Path,
+) -> Path:
+    """Build 1 crisp 3x2 labeled 6-frame preview PNG."""
+    tmp_dir.mkdir(parents=True, exist_ok=True)
+    tile_w, tile_h = 540, 960
+    pad = 24
+    header_h = 92
+    label_h = 56
+    W = pad * 4 + tile_w * 3
+    H = header_h + pad * 2 + (tile_h + label_h) * 2
+
+    canvas = Image.new("RGB", (W, H), (18, 20, 24))
+    draw = ImageDraw.Draw(canvas)
+    f_head = ImageFont.truetype(str(FONT_BLACK), 30)
+    f_lbl = ImageFont.truetype(str(FONT_BOLD), 21)
+
+    draw.text((pad, 28), title_header, fill=(248, 246, 240), font=f_head)
+
+    for idx, (ts, label) in enumerate(picks[:6]):
+        frame_p = tmp_dir / f"preview_tile_{idx + 1}.png"
+        _run([
+            "ffmpeg", "-v", "error", "-y", "-ss", f"{ts:.3f}", "-i", str(mp4_path),
+            "-frames:v", "1", str(frame_p),
+        ])
+        im = Image.open(frame_p).resize((tile_w, tile_h), Image.LANCZOS)
+        row = idx // 3
+        col = idx % 3
+        x = pad + col * (tile_w + pad)
+        y = header_h + row * (tile_h + label_h + pad)
+        canvas.paste(im, (x, y))
+        mm = int(ts // 60)
+        ss = ts - mm * 60
+        draw.text((x + 6, y + tile_h + 14), f"{mm:02d}:{ss:04.1f}  |  {label}", fill=(255, 229, 107), font=f_lbl)
+
+    canvas.save(out_png, optimize=True)
+    return out_png
+
+
+def whisper_local_files_only() -> bool:
+    """Default to local_files_only=True (zero silent downloads); opt in via RAW_TO_REEL_ALLOW_WHISPER_DOWNLOAD=1."""
+    val = os.environ.get("RAW_TO_REEL_ALLOW_WHISPER_DOWNLOAD", "").strip().lower()
+    return val not in ("1", "true", "yes")
+
+
+def load_whisper_model(model_size: str = "large-v3", cpu_threads: int = 6):
+    """Load faster-whisper with safe offline default and clear guidance for fresh machines."""
+    from faster_whisper import WhisperModel
+
+    local_only = whisper_local_files_only()
+    try:
+        return WhisperModel(
+            model_size,
+            device="cpu",
+            compute_type="int8",
+            cpu_threads=cpu_threads,
+            local_files_only=local_only,
+        )
+    except Exception as exc:
+        if local_only:
+            raise RuntimeError(
+                f"faster-whisper '{model_size}' model is not cached locally (local_files_only=True by default "
+                "to prevent silent downloads). On a fresh machine, run once with "
+                "RAW_TO_REEL_ALLOW_WHISPER_DOWNLOAD=1 to download and cache the model locally."
+            ) from exc
+        raise
+
+
+def freeze_mp4_atomic(
+    src_mp4: Path,
+    freeze_dir: Path,
+    name: str,
+    expected_sha: str | None = None,
+) -> Path:
+    """Atomically write an immutable chmod-444 frozen MP4; never overwrite a conflicting frozen artifact."""
+    sha = hashlib.sha256(src_mp4.read_bytes()).hexdigest()
+    if expected_sha is not None and expected_sha != sha:
+        raise ValueError(f"Source MP4 SHA mismatch: expected {expected_sha[:12]}, got {sha[:12]}.")
+    freeze_dir.mkdir(parents=True, exist_ok=True)
+    target = freeze_dir / f"{name}-{sha[:8]}.mp4"
+
+    if target.exists() or target.is_symlink():
+        if target.is_symlink() or not target.is_file():
+            raise FileExistsError(f"Refusing to overwrite non-regular frozen target: {target}")
+        existing_sha = hashlib.sha256(target.read_bytes()).hexdigest()
+        if existing_sha == sha:
+            return target
+        raise FileExistsError(
+            f"Refusing to overwrite existing frozen file {target} with different content "
+            f"(existing sha256={existing_sha[:12]}, new sha256={sha[:12]})."
+        )
+
+    fd, tmp_name = tempfile.mkstemp(prefix=f".{name}-{sha[:8]}.", suffix=".tmp", dir=str(freeze_dir))
+    tmp_path = Path(tmp_name)
+    try:
+        with os.fdopen(fd, "wb") as out_f, src_mp4.open("rb") as in_f:
+            shutil.copyfileobj(in_f, out_f, length=1024 * 1024)
+            out_f.flush()
+            os.fsync(out_f.fileno())
+        os.chmod(tmp_path, 0o444)
+        os.replace(tmp_path, target)
+    except BaseException:
+        if tmp_path.exists():
+            try:
+                os.chmod(tmp_path, 0o644)
+            except OSError:
+                pass
+            try:
+                tmp_path.unlink()
+            except OSError:
+                pass
+        raise
+    return target
+
+
+def run_qa(
+    mp4_path: Path,
+    timeline_map_path: Path,
+    plan: dict[str, Any],
+    out_dir: Path,
+    freeze_dir: Path | None = None,
+) -> dict[str, Any]:
+    """Run full automated post-render QA on final MP4, emit 6-frame PNG + qa-report.json, and optionally freeze."""
+
+    qc_dir = out_dir / "qc"
+    qc_dir.mkdir(parents=True, exist_ok=True)
+    tmap = json.loads(timeline_map_path.read_text(encoding="utf-8"))
+    qa_cfg = plan.get("qa") or {}
+
+    name = str(plan["name"])
+    exp_w = int(plan.get("width", 1080))
+    exp_h = int(plan.get("height", 1920))
+    min_cut_gap_ms = int(qa_cfg.get("min_cut_gap_ms", 150))
+    min_end_hold_s = float(qa_cfg.get("min_end_hold_s", 0.5))
+    whisper_prompt = str(qa_cfg.get("whisper_prompt", ""))
+    language = str(qa_cfg.get("language", "en"))
+    banned_terms = get_banned_terms(plan)
+
+    sha = hashlib.sha256(mp4_path.read_bytes()).hexdigest()
+    sha8 = sha[:8]
+    size_bytes = mp4_path.stat().st_size
+
+    # 1. ffprobe + faststart + GPS + decode
+    probe_out, _ = _run(["ffprobe", "-v", "error", "-show_format", "-show_streams", "-of", "json", str(mp4_path)])
+    probe = json.loads(probe_out)
+    vstream = next(s for s in probe["streams"] if s["codec_type"] == "video")
+    astream = next(s for s in probe["streams"] if s["codec_type"] == "audio")
+    fmt_tags = (probe.get("format") or {}).get("tags") or {}
+    gps_hits = [
+        k for k in fmt_tags.keys()
+        if any(tok in k.lower() for tok in ("location", "iso6709", "gps", "latitude", "longitude"))
+    ]
+    faststart_ok = check_faststart_moov_first(mp4_path)
+    _, dec_err = _run(["ffmpeg", "-v", "error", "-i", str(mp4_path), "-f", "null", "-"])
+    decode_errors = dec_err.strip()
+
+    dur_v = float(vstream["duration"])
+    dur_a = float(astream["duration"])
+    av_drift_ms = round(abs(dur_v - dur_a) * 1000.0, 3)
+
+    # 2. ebur128 loudness & true peak
+    _, eb_err = _run(["ffmpeg", "-hide_banner", "-nostats", "-i", str(mp4_path), "-af", "ebur128=peak=true", "-f", "null", "-"])
+    eb_tail = eb_err[eb_err.rindex("Summary:") :]
+    lufs = float(re.search(r"I:\s+(-?[\d.]+) LUFS", eb_tail).group(1))
+    lra = float(re.search(r"LRA:\s+(-?[\d.]+) LU", eb_tail).group(1))
+    true_peak = float(re.search(r"Peak:\s+(-?[\d.]+) dBFS", eb_tail).group(1))
+
+    # 3. blackdetect & freezedetect
+    _, blk_err = _run(["ffmpeg", "-hide_banner", "-nostats", "-i", str(mp4_path), "-vf", "blackdetect=d=0.1:pix_th=0.10", "-an", "-f", "null", "-"])
+    black_hits = re.findall(r"black_start:[\d.]+ black_end:[\d.]+ black_duration:[\d.]+", blk_err)
+    _, frz_err = _run(["ffmpeg", "-hide_banner", "-nostats", "-i", str(mp4_path), "-vf", "freezedetect=n=0.003:d=0.5", "-an", "-f", "null", "-"])
+    freeze_hits = re.findall(r"freeze_start:[\d.]+", frz_err)
+
+    # 4. Post-render faster-whisper large-v3 + 10ms RMS cut-gap & banned-term check
+    wav_16k = qc_dir / "rendered_16k.wav"
+    _run(["ffmpeg", "-v", "error", "-y", "-i", str(mp4_path), "-vn", "-ac", "1", "-ar", "16000", "-c:a", "pcm_s16le", str(wav_16k)])
+
+    print("[qa] Running post-render faster-whisper large-v3...", flush=True)
+    model = load_whisper_model("large-v3", cpu_threads=6)
+    segs, _ = model.transcribe(
+        str(wav_16k),
+        language=language,
+        word_timestamps=True,
+        beam_size=1,
+        vad_filter=True,
+        condition_on_previous_text=False,
+        initial_prompt=whisper_prompt or None,
+    )
+    words: list[dict[str, Any]] = []
+    seg_list: list[dict[str, Any]] = []
+    for s in segs:
+        seg_list.append({"s": round(float(s.start), 3), "e": round(float(s.end), 3), "text": s.text.strip()})
+        for w in (s.words or []):
+            words.append({"s": round(float(w.start), 3), "e": round(float(w.end), 3), "w": w.word.strip()})
+
+    raw_f32 = subprocess.check_output(["ffmpeg", "-v", "error", "-i", str(wav_16k), "-f", "f32le", "-"])
+    x = np.frombuffer(raw_f32, dtype=np.float32)
+    n = len(x) // 160
+    rms_db = 20.0 * np.log10(np.sqrt(np.mean(x[: n * 160].reshape(n, 160) ** 2, axis=1)) + 1e-9)
+    floor_db = float(np.percentile(rms_db, 10))
+
+    cut_eval = evaluate_cut_gaps(
+        cut_times_s=tmap.get("cut_times_s") or [],
+        words=words,
+        rms_db=rms_db,
+        floor_db=floor_db,
+        dur_s=dur_v,
+        min_cut_gap_ms=min_cut_gap_ms,
+        min_end_hold_s=min_end_hold_s,
+    )
+
+    full_text = " ".join(w["w"] for w in words)
+    banned_counts = check_banned_terms_text(full_text, banned_terms)
+
+    # 5. Build 1 labeled 6-frame preview PNG
+    raw_picks = qa_cfg.get("preview_picks")
+    if isinstance(raw_picks, list) and len(raw_picks) >= 1:
+        picks = [(float(p[0]), str(p[1])) for p in raw_picks[:6]]
+    else:
+        picks = _default_preview_picks(plan, dur_v)
+
+    title_prefix = str(plan.get("title") or name)
+    header = f"{title_prefix} ({dur_v:.1f} s · {exp_w}x{exp_h} · {lufs:.1f} LUFS · sha256: {sha8})"
+    preview_png = qc_dir / f"{name}-{sha8}-frames.png"
+    build_preview_sheet(mp4_path, preview_png, header, picks, qc_dir / "preview_tiles")
+
+    # 6. Pass/Fail gates
+    bt709_ok = (
+        vstream.get("color_space") == "bt709"
+        and vstream.get("color_transfer") == "bt709"
+        and vstream.get("color_primaries") == "bt709"
+    )
+    format_ok = (
+        int(vstream["width"]) == exp_w
+        and int(vstream["height"]) == exp_h
+        and vstream.get("codec_name") == "h264"
+        and vstream.get("pix_fmt") == "yuv420p"
+        and bt709_ok
+        and astream.get("codec_name") == "aac"
+        and int(astream["sample_rate"]) == 48000
+        and av_drift_ms <= 50.0
+        and faststart_ok
+        and len(gps_hits) == 0
+        and decode_errors == ""
+        and size_bytes > 0
+    )
+    loudness_ok = (-16.0 <= lufs <= -12.5) and (true_peak < -1.0)
+    black_ok = len(black_hits) == 0
+    freeze_ok = len(freeze_hits) == 0
+    cuts_ok = cut_eval["all_cuts_pass"]
+    end_hold_ok = cut_eval["end_hold_pass"]
+    banned_ok = all(cnt == 0 for cnt in banned_counts.values())
+
+    checks = {
+        "ffprobe_format_bt709_faststart_sync_gps": "PASS" if format_ok else "FAIL",
+        "loudness_lufs_and_true_peak": "PASS" if loudness_ok else "FAIL",
+        "blackdetect_zero": "PASS" if black_ok else "FAIL",
+        "freezedetect_zero": "PASS" if freeze_ok else "FAIL",
+        "whisper_cut_gaps_ge_min_ms": "PASS" if cuts_ok else "FAIL",
+        "whisper_end_hold_ge_min_s": "PASS" if end_hold_ok else "FAIL",
+        "banned_terms_zero": "PASS" if banned_ok else "FAIL",
+    }
+    passed = all(v == "PASS" for v in checks.values())
+
+    # 7. Optional atomic immutable freeze on PASS (chmod 444; never overwrites a conflicting frozen file)
+    frozen_path: str | None = None
+    if freeze_dir is not None and passed:
+        frozen_path = str(freeze_mp4_atomic(mp4_path, freeze_dir, name, expected_sha=sha))
+
+    report = {
+        "status": "PASS" if passed else "FAIL",
+        "passed": passed,
+        "checks": checks,
+        "name": name,
+        "mp4": str(mp4_path),
+        "frozen_mp4": frozen_path,
+        "preview_png": str(preview_png),
+        "sha256": sha,
+        "sha256_8": sha8,
+        "size_bytes": size_bytes,
+        "size_mb": round(size_bytes / (1024 * 1024), 2),
+        "video": {
+            "width": int(vstream["width"]),
+            "height": int(vstream["height"]),
+            "fps": vstream.get("r_frame_rate"),
+            "codec": vstream.get("codec_name"),
+            "profile": vstream.get("profile"),
+            "pix_fmt": vstream.get("pix_fmt"),
+            "color_space": vstream.get("color_space"),
+            "color_transfer": vstream.get("color_transfer"),
+            "color_primaries": vstream.get("color_primaries"),
+            "nb_frames": int(vstream.get("nb_frames", 0)),
+            "duration_s": round(dur_v, 6),
+            "faststart_moov_first": faststart_ok,
+        },
+        "audio": {
+            "codec": astream.get("codec_name"),
+            "sample_rate": int(astream["sample_rate"]),
+            "channels": int(astream["channels"]),
+            "duration_s": round(dur_a, 6),
+            "av_drift_ms": av_drift_ms,
+            "integrated_lufs": lufs,
+            "true_peak_dbfs": true_peak,
+            "lra_lu": lra,
+        },
+        "gps_tags": gps_hits,
+        "decode_errors": decode_errors,
+        "blackdetect_hits": black_hits,
+        "freezedetect_hits": freeze_hits,
+        "floor_dbfs": round(floor_db, 1),
+        "min_cut_gap_ms": min_cut_gap_ms,
+        "min_end_hold_s": min_end_hold_s,
+        **cut_eval,
+        "banned_term_counts": banned_counts,
+        "full_text": full_text,
+        "segments": seg_list,
+    }
+
+    report_path = out_dir / "qa-report.json"
+    report_path.write_text(json.dumps(report, indent=2, ensure_ascii=False), encoding="utf-8")
+    return report
