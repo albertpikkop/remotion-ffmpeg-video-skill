@@ -1,0 +1,107 @@
+# Raw-to-Reel Engine (JSON-Driven, Zero Custom Code Per Reel)
+
+Turn any raw talking-head video (`.mov`/`.mp4`) and B-roll clips into a verified 1080x1920 vertical MP4 using **one reusable CLI and one compact `edit-plan.json`**.
+
+Zero custom TSX per reel. Zero custom Python per reel. Zero package downloads during renders.
+
+---
+
+## The 2-Turn AI Workflow
+
+Instead of spending 15 to 30 turns writing custom spine, Remotion, blur, QA, and preview scripts for every reel:
+
+### Turn 1: Intake and Editorial Plan (~60 to 100 lines of JSON)
+
+1. Run `probe-transcribe`:
+   ```bash
+   python3 raw_to_reel.py probe-transcribe \
+     --input /path/to/raw-speaker.mov \
+     --out /tmp/reel-work \
+     --prompt "Optional domain keywords for transcription"
+   ```
+2. Read `/tmp/reel-work/intake.json` (word-level timestamps, natural silence cut candidates `>= 150 ms`, HDR/GPS detection, recommended room-tone window) and inspect the single `/tmp/reel-work/intake-grid.png` (spots background screens, license plates, or old overlays using 200px `y` ruler ticks in **1 image**).
+3. Author `edit-plan.json` (pieces, shots, fact cards, captions, end CTA, optional privacy blur boxes, banned terms) and run the `< 1s` dry-run validation:
+   ```bash
+   python3 raw_to_reel.py validate-plan \
+     --plan /tmp/reel-work/edit-plan.json \
+     --assets-dir /path/to/sources
+   ```
+
+### Turn 2: Deterministic Render, Automated QA, and 1-Image Visual Check
+
+1. Run `render`:
+   ```bash
+   python3 raw_to_reel.py render \
+     --plan /tmp/reel-work/edit-plan.json \
+     --assets-dir /path/to/sources \
+     --out /tmp/reel-work \
+     --concurrency 2 \
+     --freeze-dir /path/to/frozen-output
+   ```
+2. Read `/tmp/reel-work/qa-report.json` (confirm `"status": "PASS"` across all 7 checks) and visually inspect the **1 single 6-frame preview PNG** (`/tmp/reel-work/qc/<name>-<8sha>-frames.png`). Done.
+
+---
+
+## Before vs After Breakdown
+
+| Step | Per-Reel Custom Coding | Raw-to-Reel Engine |
+|---|---|---|
+| Probe, Whisper large-v3, 10 ms RMS, intake grid | Custom script + 3 to 4 turns | **100% deterministic code** (`probe-transcribe`) |
+| Editorial cuts, shot rhythm, cards, captions, privacy boxes | Interleaved across 500+ lines of Python/TSX | **AI Turn 1**: one compact `edit-plan.json` |
+| Piece-by-piece ffmpeg, HDR to SDR, crop, room-tone, -14 LUFS | Hand-coded spine builder (~220 lines) | **100% deterministic code** (`spine.py`) |
+| Person-matte privacy blur behind speaker | Hand-coded blur script (~110 lines) | **100% deterministic code** (`privacy_blur.py` + `matte.swift`) |
+| B-roll slow/scale/bt709 prep | Hand-coded loop per reel | **100% deterministic code** (`spine.py`) |
+| Remotion composition (PiP, Reverse PiP, 3-Box Letterbox, Wipe, Cards, Captions, End CTA) | Hand-coded `Reel.tsx` (~800 lines per reel) | **100% locked template** (`template/src/Reel.tsx` via `--props`) |
+| Post-render QA (ffprobe, bt709, faststart, ebur128, black/freeze, Whisper cut gaps, banned terms, 6-frame PNG, `chmod 444` freeze) | Hand-coded QA + sheet scripts (~240 lines) | **100% deterministic code** (`qa.py`) |
+| Final visual sign-off | 10 to 20 frame checks across iterations | **AI Turn 2**: inspect `qa-report.json` + **1** 6-frame preview PNG |
+| **Total AI effort per reel** | **~15 to 30 turns, ~1,400 lines of custom code** | **2 tiny turns, 0 lines of custom code** |
+
+---
+
+## CLI Reference
+
+```bash
+# 1. Probe and transcribe raw video
+python3 raw_to_reel.py probe-transcribe --input <raw.mov> --out <workdir> [--language en] [--prompt "..."] [--frames 9]
+
+# 2. Fast dry-run validation (< 1s, Python stdlib only)
+python3 raw_to_reel.py validate-plan --plan <edit-plan.json> [--assets-dir <dir>] [--skip-file-check]
+
+# 3. Deterministic render + automated QA + optional chmod 444 freeze
+python3 raw_to_reel.py render --plan <edit-plan.json> --out <workdir> [--assets-dir <dir>] [--freeze-dir <dir>] [--concurrency 2] [--crf 18]
+```
+
+### Runtime Environment Variables (Zero Downloads at Render Time)
+
+- `RAW_TO_REEL_PYTHON`: Path to a local Python venv binary with `faster-whisper`, `numpy`, and `Pillow` installed (not needed if you invoke `raw_to_reel.py` directly with that venv's `python` binary, or place the venv at `.venv/` or `~/.cache/raw-to-reel/venv/`).
+- `RAW_TO_REEL_NODE_MODULES`: Path to a pre-installed local Remotion `node_modules` directory (or place it at `<engine>/.cache/node_modules` or `~/.cache/raw-to-reel/node_modules`). On macOS it is cloned instantaneously via APFS copy-on-write (`cp -cR`); on Linux via reflink/symlink. Fresh external users can run `npm install` once inside `template/` using the pinned dependencies in `template/package.json`.
+- `RAW_TO_REEL_ALLOW_WHISPER_DOWNLOAD=1`: Opt-in flag for fresh machines that have not yet cached the `faster-whisper large-v3` model locally. Defaults to `local_files_only=True` so normal runs never perform silent downloads.
+
+---
+
+## Supported Shot Primitives (`shots[].kind`)
+
+| `kind` | Description | Key fields |
+|---|---|---|
+| `talking` | Speaker full-frame with smooth punch-in/out and face-tracked pan | `scaleFrom`, `scaleTo`, `panX`, `panY` |
+| `pip_speaker_over_broll` | Full-screen running B-roll with rounded white-bordered speaker PiP | `clip`, `zoomFrom`, `zoomTo`, `origin`, `hidePipAt`, `pipSide`, `pipTop` |
+| `pip_broll_over_speaker` | Speaker full-frame with rounded running B-roll PiP window | `clip`, `scaleFrom`, `scaleTo`, `panX`, `panY`, `zoomFrom`, `zoomTo`, `pipSide` |
+| `letterbox_3box` | Top running speaker, middle 2:1 cinematic band, bottom running B-roll, 6px white borders (zero black/blur boxes) | `clip` (middle), `clip2` (bottom), `zoomFrom`, `zoomTo`, `topEyeY`, `topScale` |
+| `raw_vs_edited_wipe` | Optional Raw \| Edited vertical divider wipe (off by default) | `scaleFrom`, `scaleTo`, optional `rawClip`, `wipeRawLabel`, `wipeEditedLabel` |
+| `broll_full` | Full-screen running B-roll with slow zoom and bottom caption vignette | `clip`, `zoomFrom`, `zoomTo`, `origin` |
+| `end_hold` | Smooth slow-zoom hold on speaker over room-tone tail (prevents freeze frames) | `scaleFrom`, `scaleTo`, `panX`, `panY` |
+
+## Overlays, Privacy, and Quality Gates
+
+- **`fact_cards`**: Warm cream editorial cards with `==highlighted==` syntax (or `highlights: []`). Safe `top` enforced to `280..470` (or `1018..1120` when inside a `letterbox_3box` shot).
+- **`captions`**: 2 to 4 word dark-pill kinetic captions with yellow `highlights`; safe `caption_y` enforced to `1230..1360`.
+- **`end_cta`**: Editorial End CTA card (`badge`, `title`, `phone`, `handle`, `start_s`).
+- **`privacy_blur`** (macOS): When `enabled: true`, runs Apple Vision `matte.swift` (`.accurate` person segmentation) and normalized-convolution Gaussian blur strictly behind the person matte over `regions: [{x0, y0, x1, y1, feather}]`.
+- **`pieces[].crop`**: Optional per-piece static rect or dynamic FFmpeg expression (`{x, y, w, h}`) to crop out old burned-in overlays cleanly.
+- **`banned_terms`**: Enforced upfront in `validate-plan` (all on-screen text) AND post-render in `qa.py` (Whisper transcript of the final MP4).
+
+## Quick Validation Check (Sample Plan)
+
+```bash
+python3 raw_to_reel.py validate-plan --plan examples/sample-reel-plan.json --skip-file-check
+```

@@ -25,6 +25,11 @@ jobs:
           command -v ffmpeg >/dev/null || { sudo apt-get update -q && sudo apt-get install -y -q ffmpeg; }
           node --test skills/remotion-ffmpeg-video/template/raw-to-reel/scripts/test-rules.mjs
           python3 skills/remotion-ffmpeg-video/template/raw-to-reel/tools/test_tools.py
+      - name: Raw to Reel engine unit tests (zero whisper downloads)
+        run: |
+          python3 -c "import numpy, PIL" 2>/dev/null || { sudo apt-get update -q && sudo apt-get install -y -q python3-numpy python3-pil; }
+          python3 -m unittest discover -s skills/remotion-ffmpeg-video/engine/tests -v
+          python3 skills/remotion-ffmpeg-video/engine/raw_to_reel.py validate-plan --plan skills/remotion-ffmpeg-video/engine/examples/sample-reel-plan.json --skip-file-check
       - name: Check every commit in this push or pull request
         env:
           DENY: ${{ secrets.CLIENT_DENYLIST_TEXT }}

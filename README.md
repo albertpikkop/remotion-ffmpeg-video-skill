@@ -55,14 +55,21 @@ it, and ends with the noguess check.
 ## What is in the skill
 
 - `skills/remotion-ffmpeg-video/SKILL.md`: the stages. The machine first, the brief, the
-  build, verify the file, the handoff and the check.
+  build, the script-first `engine/raw_to_reel.py` standard, verify the file, the handoff and the
+  check.
+- `skills/remotion-ffmpeg-video/engine/`: **`raw_to_reel.py`**, the single script-first
+  Raw-to-Reel standard (2 tiny AI turns: compact `edit-plan.json` + 1-image preview check; zero
+  custom Remotion or FFmpeg code written per reel). Includes `schema.py`, `spine.py`, `qa.py`,
+  `privacy_blur.py`, `remotion_env.py`, macOS Apple Vision `matte.swift`, locked Remotion
+  `template/`, `examples/sample-reel-plan.json`, bundled Inter fonts (`Inter-OFL.txt`), and unit
+  tests (`tests/test_engine.py`). Any new video effect upgrades `engine/raw_to_reel.py` + locked
+  `engine/template/`, never one-off code per reel. Heavy rendering always runs on a local Mac or
+  workstation, never low-RAM production servers.
 - `references/remotion.md` and `references/ffmpeg.md`: the composition rules and the media
   commands, written on one line with double quotes so they paste into Windows and Mac alike.
 - `scripts/media_audit.py`: probes and decodes a file; `PASS` only after a clean full decode.
-- `references/raw-to-reel.md` and `template/raw-to-reel`: **Raw to Reel**, the advanced recipe after
-  class 2. A raw talking-head video plus your own B-roll becomes a 30 to 50 s reel with word-by-word
-  captions and four editing effects (raw vs edited wipe, picture-in-picture, letterbox, punch-in),
-  a master prompt to fill in, and the checks on the rendered file.
+- `references/raw-to-reel.md` and `template/raw-to-reel`: the Raw to Reel guide, lessons, master
+  prompt, and standalone starter template.
 - `evals/`: the test asks and the checks used to grade it.
 
 ## Client text guard (contributors)

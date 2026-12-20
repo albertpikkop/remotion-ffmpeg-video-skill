@@ -1,14 +1,26 @@
 # Raw to Reel
 
-The advanced recipe after the class 2 reel. One raw talking-head phone video plus your own
-B-roll becomes a 30 to 50 second vertical reel or ad, edited on your own laptop with Remotion and
-FFmpeg. The code is in this skill's `template/raw-to-reel`; its `README.md` says how to run
-each step.
+The script-first recipe for turning one raw talking-head phone video plus your own B-roll into a
+verified 30 to 50 second vertical 1080x1920 reel or ad on your own MacBook or local workstation
+(never on low-RAM production servers).
 
-- **Common name:** a talking-head retention edit with real B-roll and kinetic (word-by-word)
-  captions.
-- **What makes it different:** the editing itself is on show. The viewer sees the raw take turn
-  into the edit, and sees real footage running in every box.
+The single standard engine lives in this skill's `engine/` folder (`engine/raw_to_reel.py` +
+locked `engine/template/`; see [`engine/README.md`](../engine/README.md)):
+
+- **2 tiny AI turns, zero custom code per reel:** Turn 1 runs `probe-transcribe`, writes one
+  compact `edit-plan.json` (reference: `engine/examples/sample-reel-plan.json`), and validates it
+  in `< 1 s` with `validate-plan`. Turn 2 runs `render` (deterministic A-roll spine, optional
+  macOS Apple Vision privacy blur, B-roll prep, locked Remotion template, bt709 mux, 7-gate
+  automated QA, and `chmod 444` freeze) and verifies `qa-report.json` + 1 single 6-frame preview
+  PNG.
+- **Upgrade the shared engine, never fork per reel:** Any new effect or editing capability goes
+  into `engine/raw_to_reel.py` and `engine/template/`, never one-off TSX or Python per reel.
+- **Learning reference:** `template/raw-to-reel` remains included for students inspecting the
+  standalone starter components; production reels always use `engine/raw_to_reel.py`.
+
+- **Common name:** a talking-head retention edit with real B-roll and kinetic captions.
+- **What makes it different:** real footage runs in every box, every cut sits in verified silence
+  (`>= 150 ms`), and the rendered MP4 itself is verified end to end.
 
 ## The look
 
@@ -70,8 +82,9 @@ spec, not a chain of fixes.
 ```
 # <Name of the reel>: edit my raw recording into a <30 to 50> s vertical reel (Raw to Reel)
 
-Use the remotion-ffmpeg-video skill, template/raw-to-reel. Work on this laptop only.
-Ask me before any download or install. Publish nothing and spend nothing.
+Use the remotion-ffmpeg-video skill with engine/raw_to_reel.py (2-turn JSON workflow, zero
+custom Remotion or FFmpeg code per reel). Work on this laptop or local workstation only, never on
+a low-RAM server. Ask me before any download or install. Publish nothing and spend nothing.
 
 ## Why
 <Who it is for, and the one thing they should do after watching.>

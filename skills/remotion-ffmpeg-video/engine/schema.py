@@ -1,0 +1,492 @@
+"""Strict edit-plan.json validation, timeline computation, and path resolution."""
+from __future__ import annotations
+
+import json
+import re
+from dataclasses import dataclass, field
+from pathlib import Path
+from typing import Any
+
+VALID_SHOT_KINDS = {
+    "talking",
+    "pip_speaker_over_broll",
+    "pip_broll_over_speaker",
+    "letterbox_3box",
+    "raw_vs_edited_wipe",
+    "broll_full",
+    "end_hold",
+}
+
+BROLL_ONE_CLIP_KINDS = {
+    "pip_speaker_over_broll",
+    "pip_broll_over_speaker",
+    "broll_full",
+}
+
+SAFE_CARD_TOP_MIN = 280
+SAFE_CARD_TOP_MAX = 470
+SAFE_LETTERBOX_CARD_TOP_MIN = 1018
+SAFE_LETTERBOX_CARD_TOP_MAX = 1120
+SAFE_CAPTION_Y_MIN = 1230
+SAFE_CAPTION_Y_MAX = 1360
+
+SLUG_RE = re.compile(r"\A[a-zA-Z0-9][a-zA-Z0-9._-]*\Z")
+CROP_EXPR_RE = re.compile(r"\A[0-9a-zA-Z_+\-*/()., \t]+\Z")
+
+
+def is_valid_slug(value: Any) -> bool:
+    """Allow safe single-component identifiers; reject '.', '..', separators, quotes, spaces, and newlines."""
+    if not isinstance(value, str) or not value:
+        return False
+    if ".." in value:
+        return False
+    return bool(SLUG_RE.match(value))
+
+
+def is_valid_crop_coord(value: Any) -> bool:
+    """Allow finite int/float or FFmpeg arithmetic expression without filtergraph injection chars."""
+    if isinstance(value, bool):
+        return False
+    if isinstance(value, (int, float)):
+        return value == value and abs(float(value)) != float("inf")
+    if isinstance(value, str):
+        return bool(value.strip()) and bool(CROP_EXPR_RE.match(value))
+    return False
+
+
+@dataclass
+class ValidationResult:
+    ok: bool
+    errors: list[str] = field(default_factory=list)
+    warnings: list[str] = field(default_factory=list)
+    summary: dict[str, Any] = field(default_factory=dict)
+
+
+def resolve_asset_path(raw_path: str, plan_dir: Path, assets_dir: Path | None = None) -> Path:
+    """Resolve an asset path: absolute, relative to assets_dir, or relative to plan_dir."""
+    p = Path(raw_path).expanduser()
+    if p.is_absolute():
+        return p
+    if assets_dir is not None:
+        cand = assets_dir / p
+        if cand.exists():
+            return cand.resolve()
+    cand2 = plan_dir / p
+    if cand2.exists():
+        return cand2.resolve()
+    return (assets_dir / p if assets_dir is not None else cand2).resolve()
+
+
+def get_banned_terms(plan: dict[str, Any]) -> list[str]:
+    """Read banned terms from top-level plan.banned_terms and/or plan.qa.banned_terms."""
+    terms: list[str] = []
+    for src in (plan.get("banned_terms"), (plan.get("qa") or {}).get("banned_terms")):
+        if isinstance(src, list):
+            for t in src:
+                if isinstance(t, str) and t.strip():
+                    terms.append(t.strip())
+    # Deduplicate preserving order
+    seen: set[str] = set()
+    out: list[str] = []
+    for t in terms:
+        k = t.lower()
+        if k not in seen:
+            seen.add(k)
+            out.append(t)
+    return out
+
+
+def compute_piece_frames(piece: dict[str, Any], fps: int) -> int:
+    """Compute exact integer frame count for a piece."""
+    if "frames" in piece and piece["frames"] is not None:
+        return int(piece["frames"])
+    start = float(piece["start"])
+    end = float(piece["end"])
+    return int(round((end - start) * fps))
+
+
+def compute_timeline(plan: dict[str, Any]) -> dict[str, Any]:
+    """Compute exact frame-aligned piece timings, cut times, and total duration."""
+    fps = int(plan.get("fps", 30))
+    pieces_raw = plan.get("pieces", [])
+    end_hold_s = float(plan.get("end_hold_s", 1.2))
+    end_hold_frames = int(round(end_hold_s * fps))
+
+    pieces_meta: list[dict[str, Any]] = []
+    cut_times: list[float] = []
+    out_frames = 0
+
+    for idx, p in enumerate(pieces_raw):
+        pid = p.get("id") or f"p{idx + 1}"
+        start = float(p["start"])
+        nframes = compute_piece_frames(p, fps)
+        dur = nframes / fps
+        out_start = out_frames / fps
+        out_end = (out_frames + nframes) / fps
+        pieces_meta.append({
+            "id": pid,
+            "src_start": round(start, 6),
+            "src_end": round(start + dur, 6),
+            "out_start": round(out_start, 4),
+            "out_end": round(out_end, 4),
+            "frames": nframes,
+            "crop": p.get("crop"),
+            "unsharp": bool(p.get("unsharp", False)),
+            "fade_in_s": float(p.get("fade_in_s", 0.012)),
+            "fade_out_s": float(p.get("fade_out_s", 0.012)),
+        })
+        out_frames += nframes
+        if idx < len(pieces_raw) - 1:
+            cut_times.append(round(out_frames / fps, 4))
+
+    total_frames = out_frames + end_hold_frames
+    total_s = round(total_frames / fps, 4)
+    return {
+        "fps": fps,
+        "end_hold_frames": end_hold_frames,
+        "end_hold_s": round(end_hold_frames / fps, 4),
+        "total_frames": total_frames,
+        "total_seconds": total_s,
+        "cut_times_s": cut_times,
+        "pieces": pieces_meta,
+    }
+
+
+def map_timeline_to_source(t_out: float, timeline: dict[str, Any]) -> float:
+    """Map an output spine timestamp (seconds) back to source A-roll timestamp."""
+    for p in timeline["pieces"]:
+        if t_out <= p["out_end"] + 1e-4:
+            delta = max(0.0, t_out - p["out_start"])
+            return p["src_start"] + delta
+    if timeline["pieces"]:
+        return timeline["pieces"][-1]["src_end"]
+    return 0.0
+
+
+def find_banned_hits(texts: list[tuple[str, str]], banned_terms: list[str]) -> list[str]:
+    """Return list of human-readable violations where banned_terms appear in (label, text)."""
+    hits: list[str] = []
+    if not banned_terms:
+        return hits
+    for label, text in texts:
+        if not text:
+            continue
+        clean = text.replace("==", "")
+        for term in banned_terms:
+            if re.search(re.escape(term), clean, flags=re.IGNORECASE):
+                hits.append(f"Banned term '{term}' found in {label}: {clean!r}")
+    return hits
+
+
+def validate_plan(
+    plan: dict[str, Any],
+    plan_dir: Path,
+    assets_dir: Path | None = None,
+    check_files: bool = True,
+    source_duration_s: float | None = None,
+) -> ValidationResult:
+    """Fail-fast validation of edit-plan.json before spending render time."""
+    errors: list[str] = []
+    warnings: list[str] = []
+
+    if not isinstance(plan, dict):
+        return ValidationResult(ok=False, errors=["Plan root must be a JSON object."])
+
+    # 1. Basic metadata
+    name = plan.get("name")
+    if not is_valid_slug(name):
+        errors.append(
+            "Plan 'name' must match ^[a-zA-Z0-9][a-zA-Z0-9._-]*$ without '..' or path separators."
+        )
+
+    fps = int(plan.get("fps", 30))
+    width = int(plan.get("width", 1080))
+    height = int(plan.get("height", 1920))
+    if fps not in (24, 25, 30, 60):
+        errors.append(f"Unsupported fps={fps}; expected 24, 25, 30, or 60.")
+    if width <= 0 or height <= 0 or width % 2 != 0 or height % 2 != 0:
+        errors.append(f"Invalid canvas size {width}x{height}; must be positive even integers.")
+
+    caption_y = int(plan.get("caption_y", 1255))
+    if not (SAFE_CAPTION_Y_MIN <= caption_y <= SAFE_CAPTION_Y_MAX):
+        errors.append(
+            f"caption_y={caption_y} is outside safe zone [{SAFE_CAPTION_Y_MIN}..{SAFE_CAPTION_Y_MAX}]."
+        )
+
+    # 2. Source
+    source = plan.get("source")
+    if not isinstance(source, dict) or not source.get("path"):
+        errors.append("Missing required 'source.path'.")
+    elif check_files:
+        src_path = resolve_asset_path(str(source["path"]), plan_dir, assets_dir)
+        if not src_path.is_file():
+            errors.append(f"Source file not found: {src_path}")
+
+    # 3. Pieces
+    pieces = plan.get("pieces")
+    if not isinstance(pieces, list) or len(pieces) == 0:
+        errors.append("'pieces' must be a non-empty list of A-roll cuts.")
+        return ValidationResult(ok=False, errors=errors, warnings=warnings)
+
+    seen_piece_ids: set[str] = set()
+    for i, p in enumerate(pieces):
+        if not isinstance(p, dict):
+            errors.append(f"pieces[{i}] must be an object.")
+            continue
+        pid = p.get("id") if p.get("id") is not None else f"p{i + 1}"
+        if not is_valid_slug(pid):
+            errors.append(
+                f"pieces[{i}].id ({pid!r}) must match ^[a-zA-Z0-9][a-zA-Z0-9._-]*$ without '..' or path separators."
+            )
+        elif pid in seen_piece_ids:
+            errors.append(f"Duplicate piece id '{pid}' in pieces[{i}].")
+        else:
+            seen_piece_ids.add(pid)
+        if "start" not in p:
+            errors.append(f"pieces[{i}] missing 'start'.")
+            continue
+        start = float(p["start"])
+        if start < 0:
+            errors.append(f"pieces[{i}].start ({start}) must be >= 0.")
+        if "frames" in p and p["frames"] is not None:
+            nframes = int(p["frames"])
+            end = start + nframes / fps
+        elif "end" in p and p["end"] is not None:
+            end = float(p["end"])
+            nframes = int(round((end - start) * fps))
+        else:
+            errors.append(f"pieces[{i}] must provide 'end' or 'frames'.")
+            continue
+        if end <= start or nframes <= 0:
+            errors.append(f"pieces[{i}] invalid range start={start}, end={end} (frames={nframes}).")
+        if source_duration_s is not None and end > source_duration_s + 0.1:
+            errors.append(
+                f"pieces[{i}].end ({end:.3f}s) exceeds source duration ({source_duration_s:.3f}s)."
+            )
+        crop = p.get("crop")
+        if crop is not None:
+            if not isinstance(crop, dict) or not all(k in crop for k in ("x", "y", "w", "h")):
+                errors.append(f"pieces[{i}].crop must contain keys 'x', 'y', 'w', 'h'.")
+            else:
+                if not is_valid_crop_coord(crop["x"]):
+                    errors.append(f"pieces[{i}].crop.x ({crop['x']!r}) contains disallowed characters.")
+                if not is_valid_crop_coord(crop["y"]):
+                    errors.append(f"pieces[{i}].crop.y ({crop['y']!r}) contains disallowed characters.")
+                if isinstance(crop["w"], bool) or isinstance(crop["h"], bool):
+                    errors.append(f"pieces[{i}].crop dimensions must be positive integers.")
+                else:
+                    try:
+                        cw, ch = int(crop["w"]), int(crop["h"])
+                    except (TypeError, ValueError):
+                        errors.append(f"pieces[{i}].crop dimensions must be positive integers.")
+                    else:
+                        if cw <= 0 or ch <= 0:
+                            errors.append(f"pieces[{i}].crop dimensions must be positive (got {cw}x{ch}).")
+
+    end_hold_s = float(plan.get("end_hold_s", 1.2))
+    if end_hold_s < 0:
+        errors.append(f"end_hold_s ({end_hold_s}) must be >= 0.")
+    elif end_hold_s < 0.5:
+        warnings.append(f"end_hold_s={end_hold_s:.3f}s is below recommended 0.5s minimum end hold.")
+
+    if errors:
+        return ValidationResult(ok=False, errors=errors, warnings=warnings)
+
+    timeline = compute_timeline(plan)
+    total_s = timeline["total_seconds"]
+
+    # 4. B-roll declarations
+    broll_ids: set[str] = set()
+    for i, b in enumerate(plan.get("broll") or []):
+        if not isinstance(b, dict) or not b.get("id") or not b.get("path"):
+            errors.append(f"broll[{i}] must have 'id' and 'path'.")
+            continue
+        bid = b["id"]
+        if not is_valid_slug(bid):
+            errors.append(
+                f"broll[{i}].id ({bid!r}) must match ^[a-zA-Z0-9][a-zA-Z0-9._-]*$ without '..' or path separators."
+            )
+            continue
+        if bid in broll_ids:
+            errors.append(f"Duplicate broll id '{bid}'.")
+        broll_ids.add(bid)
+        spd = float(b.get("speed", 0.7))
+        if not (0.25 <= spd <= 2.5):
+            errors.append(f"broll[{i}] ('{bid}') speed={spd} out of bounds [0.25..2.5].")
+        elif not (0.6 <= spd <= 1.0):
+            warnings.append(f"broll[{i}] ('{bid}') speed={spd} is outside typical 0.6..1.0 range.")
+        if check_files:
+            bp = resolve_asset_path(str(b["path"]), plan_dir, assets_dir)
+            if not bp.is_file():
+                errors.append(f"B-roll '{bid}' file not found: {bp}")
+
+    # 5. Shots
+    shots = plan.get("shots")
+    if not isinstance(shots, list) or len(shots) == 0:
+        errors.append("'shots' must be a non-empty list.")
+    else:
+        prev_t0 = -1.0
+        prev_t1 = 0.0
+        for i, s in enumerate(shots):
+            if not isinstance(s, dict):
+                errors.append(f"shots[{i}] must be an object.")
+                continue
+            kind = s.get("kind")
+            if kind not in VALID_SHOT_KINDS:
+                errors.append(f"shots[{i}].kind='{kind}' invalid; valid: {sorted(VALID_SHOT_KINDS)}.")
+            t0 = float(s.get("t0", -1))
+            t1 = float(s.get("t1", -1))
+            if t0 < 0 or t1 <= t0:
+                errors.append(f"shots[{i}] invalid timing t0={t0}, t1={t1}.")
+            if t0 < prev_t0 - 1e-4:
+                errors.append(f"shots[{i}].t0 ({t0}) is out of order (prev t0={prev_t0}).")
+            if i == 0 and t0 > 0.05:
+                errors.append(f"shots[0].t0 ({t0}) must start at 0.0.")
+            if i > 0 and t0 - prev_t1 > 0.05:
+                errors.append(f"Uncovered shot gap between shots[{i-1}].t1={prev_t1} and shots[{i}].t0={t0}.")
+            if t1 > total_s + 0.06:
+                errors.append(f"shots[{i}].t1 ({t1}) exceeds spine total duration ({total_s}s).")
+            prev_t0, prev_t1 = t0, t1
+
+            if kind in BROLL_ONE_CLIP_KINDS:
+                clip = s.get("clip")
+                if not clip or str(clip) not in broll_ids:
+                    errors.append(f"shots[{i}] ({kind}) references undeclared broll clip '{clip}'.")
+            elif kind == "letterbox_3box":
+                c1, c2 = s.get("clip"), s.get("clip2")
+                if not c1 or str(c1) not in broll_ids:
+                    errors.append(f"shots[{i}] (letterbox_3box) missing/undeclared middle clip '{c1}'.")
+                if not c2 or str(c2) not in broll_ids:
+                    errors.append(f"shots[{i}] (letterbox_3box) missing/undeclared bottom clip2 '{c2}'.")
+
+        if shots and total_s - float(shots[-1].get("t1", 0)) > 0.1:
+            warnings.append(
+                f"Last shot ends at {shots[-1].get('t1')}s while total spine is {total_s}s."
+            )
+
+    letterbox_windows = [
+        (float(s["t0"]), float(s["t1"]))
+        for s in (shots or [])
+        if isinstance(s, dict) and s.get("kind") == "letterbox_3box"
+    ]
+
+    # 6. Fact cards
+    fact_cards = plan.get("fact_cards") or []
+    prev_card_end = -1.0
+    for i, c in enumerate(fact_cards):
+        if not isinstance(c, dict):
+            errors.append(f"fact_cards[{i}] must be an object.")
+            continue
+        t0, t1 = float(c.get("t0", -1)), float(c.get("t1", -1))
+        if t0 < 0 or t1 <= t0:
+            errors.append(f"fact_cards[{i}] invalid timing t0={t0}, t1={t1}.")
+        if t1 > total_s + 0.06:
+            errors.append(f"fact_cards[{i}].t1 ({t1}) exceeds total duration ({total_s}s).")
+        if t0 < prev_card_end - 0.02:
+            errors.append(f"fact_cards[{i}] (t0={t0}) overlaps previous fact card (t1={prev_card_end}).")
+        prev_card_end = max(prev_card_end, t1)
+        if not str(c.get("headline", "")).strip():
+            errors.append(f"fact_cards[{i}] missing non-empty 'headline'.")
+
+        top = int(c.get("top", 282))
+        in_letterbox = any(t0 >= lt0 - 0.05 and t1 <= lt1 + 0.05 for lt0, lt1 in letterbox_windows)
+        if SAFE_CARD_TOP_MIN <= top <= SAFE_CARD_TOP_MAX:
+            pass
+        elif in_letterbox and SAFE_LETTERBOX_CARD_TOP_MIN <= top <= SAFE_LETTERBOX_CARD_TOP_MAX:
+            pass
+        else:
+            errors.append(
+                f"fact_cards[{i}].top={top} is outside safe top strip [{SAFE_CARD_TOP_MIN}..{SAFE_CARD_TOP_MAX}]"
+                + (
+                    f" (or letterbox lower band [{SAFE_LETTERBOX_CARD_TOP_MIN}..{SAFE_LETTERBOX_CARD_TOP_MAX}])"
+                    if in_letterbox
+                    else ""
+                )
+                + "."
+            )
+
+    # 7. Captions
+    captions = plan.get("captions") or []
+    for i, cap in enumerate(captions):
+        if not isinstance(cap, dict):
+            errors.append(f"captions[{i}] must be an object.")
+            continue
+        t0, t1 = float(cap.get("t0", -1)), float(cap.get("t1", -1))
+        if t0 < 0 or t1 <= t0:
+            errors.append(f"captions[{i}] invalid timing t0={t0}, t1={t1}.")
+        if t1 > total_s + 0.06:
+            errors.append(f"captions[{i}].t1 ({t1}) exceeds total duration ({total_s}s).")
+        if not str(cap.get("text", "")).strip():
+            errors.append(f"captions[{i}] has empty text.")
+
+    # 8. End CTA
+    end_cta = plan.get("end_cta")
+    if isinstance(end_cta, dict) and end_cta.get("enabled", True):
+        st = float(end_cta.get("start_s", -1))
+        if st < 0 or st >= total_s:
+            errors.append(f"end_cta.start_s ({st}) must be within [0, {total_s}).")
+        cta_top = int(end_cta.get("top", 282))
+        if not (SAFE_CARD_TOP_MIN <= cta_top <= SAFE_CARD_TOP_MAX):
+            errors.append(f"end_cta.top={cta_top} outside safe strip [{SAFE_CARD_TOP_MIN}..{SAFE_CARD_TOP_MAX}].")
+        if not str(end_cta.get("title", "")).strip():
+            errors.append("end_cta.title must be non-empty when enabled.")
+
+    # 9. Privacy blur
+    pblur = plan.get("privacy_blur")
+    if isinstance(pblur, dict) and pblur.get("enabled"):
+        regions = pblur.get("regions")
+        if not isinstance(regions, list) or len(regions) == 0:
+            errors.append("privacy_blur.enabled is true but 'regions' is empty.")
+        else:
+            for i, r in enumerate(regions):
+                try:
+                    x0, y0, x1, y1 = int(r["x0"]), int(r["y0"]), int(r["x1"]), int(r["y1"])
+                except (KeyError, TypeError, ValueError):
+                    errors.append(f"privacy_blur.regions[{i}] must have integer x0, y0, x1, y1.")
+                    continue
+                if not (0 <= x0 < x1 <= width and 0 <= y0 < y1 <= height):
+                    errors.append(
+                        f"privacy_blur.regions[{i}] ({x0},{y0})-({x1},{y1}) out of canvas {width}x{height}."
+                    )
+
+    # 10. Banned words scan across ALL editorial text before rendering
+    banned = get_banned_terms(plan)
+    texts_to_check: list[tuple[str, str]] = [("title", str(plan.get("title", "")))]
+    for i, c in enumerate(fact_cards):
+        if isinstance(c, dict):
+            texts_to_check.append((f"fact_cards[{i}].kicker", str(c.get("kicker", ""))))
+            texts_to_check.append((f"fact_cards[{i}].headline", str(c.get("headline", ""))))
+            texts_to_check.append((f"fact_cards[{i}].sub", str(c.get("sub", ""))))
+    for i, cap in enumerate(captions):
+        if isinstance(cap, dict):
+            texts_to_check.append((f"captions[{i}].text", str(cap.get("text", ""))))
+    if isinstance(end_cta, dict) and end_cta.get("enabled", True):
+        for k in ("badge", "title", "phone", "handle"):
+            texts_to_check.append((f"end_cta.{k}", str(end_cta.get(k, ""))))
+
+    errors.extend(find_banned_hits(texts_to_check, banned))
+
+    return ValidationResult(
+        ok=len(errors) == 0,
+        errors=errors,
+        warnings=warnings,
+        summary={
+            "name": name,
+            "fps": fps,
+            "canvas": f"{width}x{height}",
+            "pieces": len(pieces),
+            "cut_times_s": timeline["cut_times_s"],
+            "total_frames": timeline["total_frames"],
+            "total_seconds": total_s,
+            "broll_count": len(broll_ids),
+            "shot_count": len(shots or []),
+            "fact_card_count": len(fact_cards),
+            "caption_count": len(captions),
+            "privacy_blur_enabled": bool(isinstance(pblur, dict) and pblur.get("enabled")),
+            "banned_terms": banned,
+        },
+    )
+
+
+def load_plan(plan_path: Path) -> dict[str, Any]:
+    return json.loads(plan_path.read_text(encoding="utf-8"))

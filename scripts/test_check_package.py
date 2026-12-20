@@ -12,6 +12,7 @@ from pathlib import Path
 
 T = "remotion-ffmpeg-video/template/reel-basic/"
 R = "remotion-ffmpeg-video/template/raw-to-reel/"
+E = "remotion-ffmpeg-video/engine/"
 files = [f for f in subprocess.run(["git", "ls-files", "-co", "--exclude-standard", "skills/remotion-ffmpeg-video"],
                                    capture_output=True, text=True, check=True).stdout.split() if "/evals/" not in f]
 tmp = Path(tempfile.mkdtemp())
@@ -62,6 +63,11 @@ cases = {
     "raw-to-reel edit notes in work/": (build("r3", {R + "work/notes.md": b"owner notes"}), 1),
     "raw-to-reel words json": (build("r4", {R + "words.json": b'[{"text":"hi","start":0,"end":1}]'}), 1),
     "raw-to-reel transcript in edit.example.json": (build("r5", replace={R + "edit.example.json": b'{"heard":"x","startMs":1}'}), 1),
+    "engine cache file": (build("e1", {E + ".cache/node_modules/pkg/index.js": b"module.exports = {};\n"}), 1),
+    "engine pycache file": (build("e2", {E + "__pycache__/schema.cpython-312.pyc": b"\0\0"}), 1),
+    "engine work intake json": (build("e3", {E + "work/intake.json": b"{}"}), 1),
+    "engine clip in public/clips": (build("e4", {E + "template/public/clips/broll.mp4": b"\0" * 100}), 1),
+    "engine font replaced": (build("e5", replace={E + "template/public/fonts/Inter-Bold.ttf": b"not-inter"}), 1),
     "caption index filled": (build("i", replace={T + "public/captions/index.json": b'{"1.mp4": []}'}), 1),
 }
 failed = 0

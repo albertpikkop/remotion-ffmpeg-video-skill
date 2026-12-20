@@ -1,0 +1,96 @@
+{
+  "name": "sample-pourover-tips",
+  "title": "Northside Roasters: 3 Pour-Over Tips",
+  "fps": 30,
+  "width": 1080,
+  "height": 1920,
+  "caption_y": 1255,
+  "source": {
+    "path": "raw-speaker.mov",
+    "hdr": "auto",
+    "color_grade": {
+      "contrast": 1.06,
+      "saturation": 1.08,
+      "gamma": 0.95
+    },
+    "audio_polish": {
+      "enabled": true,
+      "target_lufs": -14.0,
+      "true_peak_db": -1.5,
+      "lra": 9.0
+    },
+    "room_tone_window": [18.10, 18.35]
+  },
+  "pieces": [
+    {"id": "p1", "start": 0.200, "end": 12.200, "frames": 360},
+    {"id": "p2", "start": 13.100, "end": 22.100, "frames": 270},
+    {"id": "p3", "start": 25.000, "end": 32.000, "frames": 210}
+  ],
+  "end_hold_s": 1.500,
+  "privacy_blur": {
+    "enabled": false,
+    "regions": []
+  },
+  "broll": [
+    {"id": "clip-kettle", "path": "broll-1.mp4", "speed": 0.72},
+    {"id": "clip-grinder", "path": "broll-2.mp4", "speed": 0.65},
+    {"id": "clip-pour", "path": "broll-3.mp4", "speed": 0.62},
+    {"id": "clip-cup", "path": "broll-4.mp4", "speed": 0.68, "max_in_s": 3.0}
+  ],
+  "face_track": [
+    [0.0, 540, 860],
+    [12.0, 520, 845],
+    [21.0, 535, 840],
+    [29.5, 540, 845]
+  ],
+  "shots": [
+    {"t0": 0.0, "t1": 3.5, "kind": "talking", "scaleFrom": 1.28, "scaleTo": 1.32, "panX": 540, "panY": 780},
+    {"t0": 3.5, "t1": 6.0, "kind": "talking", "scaleFrom": 1.20, "scaleTo": 1.24, "panX": 540, "panY": 785},
+    {"t0": 6.0, "t1": 10.2, "kind": "pip_speaker_over_broll", "clip": "clip-kettle", "zoomFrom": 1.04, "zoomTo": 1.12},
+    {"t0": 10.2, "t1": 13.5, "kind": "talking", "scaleFrom": 1.30, "scaleTo": 1.35, "panX": 540, "panY": 765},
+    {"t0": 13.5, "t1": 17.5, "kind": "pip_broll_over_speaker", "clip": "clip-grinder", "scaleFrom": 1.22, "scaleTo": 1.26, "panX": 355, "panY": 790, "zoomFrom": 1.02, "zoomTo": 1.10},
+    {"t0": 17.5, "t1": 21.0, "kind": "talking", "scaleFrom": 1.22, "scaleTo": 1.26, "panX": 540, "panY": 780},
+    {"t0": 21.0, "t1": 24.5, "kind": "letterbox_3box", "clip": "clip-pour", "clip2": "clip-cup", "zoomFrom": 1.02, "zoomTo": 1.10},
+    {"t0": 24.5, "t1": 28.0, "kind": "talking", "scaleFrom": 1.20, "scaleTo": 1.25, "panX": 540, "panY": 790},
+    {"t0": 28.0, "t1": 29.5, "kind": "end_hold", "scaleFrom": 1.25, "scaleTo": 1.32, "panX": 540, "panY": 795}
+  ],
+  "fact_cards": [
+    {"t0": 0.0, "t1": 3.45, "kicker": "Morning Brew Guide", "headline": "Better ==Pour-Over== in 3 Steps", "sub": "Simple fixes for cleaner cups"},
+    {"t0": 3.50, "t1": 10.15, "kicker": "Tip 1 of 3", "headline": "Rinse the ==Paper Filter==", "sub": "Removes papery taste and warms the cone"},
+    {"t0": 10.20, "t1": 17.45, "kicker": "Tip 2 of 3", "headline": "Medium-Fine ==Even Grind==", "sub": "Avoid bitter fines and sour boulders"},
+    {"t0": 21.05, "t1": 24.45, "top": 1032, "kicker": "Tip 3 of 3", "headline": "Slow ==Circular Pour==", "sub": "Hold steady at 93 degrees Celsius"}
+  ],
+  "captions": [
+    {"t0": 0.00, "t1": 1.60, "text": "Three quick fixes for", "highlights": ["Three quick fixes"]},
+    {"t0": 1.60, "t1": 3.45, "text": "cleaner pour-over coffee", "highlights": ["pour-over"]},
+    {"t0": 3.50, "t1": 5.90, "text": "First rinse the paper filter", "highlights": ["paper filter"]},
+    {"t0": 6.00, "t1": 10.10, "text": "with hot water before brewing", "highlights": ["hot water"]},
+    {"t0": 10.20, "t1": 13.40, "text": "Second dial a medium-fine grind", "highlights": ["medium-fine grind"]},
+    {"t0": 13.50, "t1": 17.40, "text": "for even extraction every time", "highlights": ["even extraction"]},
+    {"t0": 21.05, "t1": 24.40, "text": "Third pour in slow steady circles", "highlights": ["slow steady circles"]},
+    {"t0": 24.50, "t1": 27.90, "text": "Save this for tomorrow morning", "highlights": ["Save this"]}
+  ],
+  "end_cta": {
+    "enabled": true,
+    "start_s": 24.60,
+    "badge": "Save & Share",
+    "title": "Fresh ==Small-Batch== Roasts",
+    "phone": "Call / Message: +1 555 010 0199",
+    "handle": "Northside Roasters · @northside.example"
+  },
+  "banned_terms": ["CompetitorBrand", "555-0199-old"],
+  "qa": {
+    "language": "en",
+    "whisper_prompt": "Pour-over coffee, paper filter, medium-fine grind, extraction, circular pour, Northside Roasters.",
+    "min_cut_gap_ms": 150,
+    "min_end_hold_s": 0.5,
+    "preview_picks": [
+      [0.5, "Opening Hook (Speaker on Camera)"],
+      [8.0, "Tip 1: Kettle B-roll + Speaker PiP"],
+      [15.5, "Tip 2: Speaker + Grinder PiP"],
+      [22.8, "Tip 3: 3-Box Running Letterbox"],
+      [26.0, "Closing Tip + CTA Card"],
+      [28.8, "End Hold + CTA"]
+    ]
+  }
+}
