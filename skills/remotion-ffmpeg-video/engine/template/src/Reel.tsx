@@ -144,6 +144,10 @@ export const Reel: React.FC<ReelProps> = (props) => {
     memoryPoints,
     captionY,
     captionScale = 1.0,
+    captionStyle = 'pill',
+    captionEmphasisScale = 1.0,
+    captionAnimation = 'pop',
+    captionRightMargin = 40,
     faceTrack,
     shots,
     factCards,
@@ -771,13 +775,27 @@ export const Reel: React.FC<ReelProps> = (props) => {
       clipLeft = x;
     }
 
-    const p = pop(f(active.t0), 5);
-    const len = active.text.length;
-    const baseSize = len > 29 ? 46 : len > 25 ? 52 : len > 21 ? 58 : 66;
+    const cleanLen = active.text.replace(/==/g, '').length;
+    const baseSize = cleanLen > 29 ? 46 : cleanLen > 25 ? 52 : cleanLen > 21 ? 58 : 66;
     const size = Math.round(baseSize * captionScale);
+    const emSize = Math.round(size * captionEmphasisScale);
     const padV = Math.round(13 * captionScale);
     const padH = Math.round(28 * captionScale);
     const runs = splitMarked(active.text, active.highlights);
+
+    const isCalm = captionAnimation === 'calm';
+    const isCleanText = captionStyle === 'clean_text';
+    const animProg = isCalm
+      ? interpolate(frame - f(active.t0), [0, 4], [0, 1], {
+          extrapolateLeft: 'clamp',
+          extrapolateRight: 'clamp',
+          easing: Easing.out(Easing.cubic),
+        })
+      : pop(f(active.t0), 5);
+    const wrapTransform = isCalm ? undefined : `scale(${0.92 + 0.08 * animProg})`;
+    const wrapOpacity = isCalm ? animProg : Math.min(1, 0.55 + animProg);
+    const leftPad = 40;
+    const rightPad = Math.max(40, captionRightMargin);
 
     return (
       <AbsoluteFill style={{clipPath: clipLeft > 0 ? `inset(0 0 0 ${clipLeft}px)` : undefined}}>
@@ -785,32 +803,56 @@ export const Reel: React.FC<ReelProps> = (props) => {
           style={{
             position: 'absolute',
             top: captionY,
-            left: 40,
-            width: width - 80,
+            left: leftPad,
+            width: Math.max(200, width - leftPad - rightPad),
             display: 'flex',
             justifyContent: 'center',
-            transform: `scale(${0.92 + 0.08 * p})`,
-            opacity: Math.min(1, 0.55 + p),
+            transform: wrapTransform,
+            opacity: wrapOpacity,
           }}
         >
           <div
-            style={{
-              background: 'rgba(14, 16, 20, 0.80)',
-              borderRadius: Math.round(24 * captionScale),
-              padding: `${padV}px ${padH}px ${padV + 2}px`,
-              textAlign: 'center',
-              fontFamily: FONT,
-              fontWeight: 900,
-              fontSize: size,
-              lineHeight: 1.16,
-              letterSpacing: -0.5,
-              color: '#ffffff',
-              boxShadow: '0 10px 30px rgba(0,0,0,0.45)',
-              whiteSpace: 'nowrap',
-            }}
+            style={
+              isCleanText
+                ? {
+                    textAlign: 'center',
+                    fontFamily: FONT,
+                    fontWeight: 900,
+                    fontSize: size,
+                    lineHeight: 1.16,
+                    letterSpacing: -0.6,
+                    color: '#ffffff',
+                    padding: '4px 8px',
+                    textShadow:
+                      '0 3px 10px rgba(0,0,0,0.92), 0 0 22px rgba(0,0,0,0.72), 2px 2px 0 rgba(0,0,0,0.85), -1.5px -1.5px 0 rgba(0,0,0,0.72)',
+                    whiteSpace: 'nowrap',
+                  }
+                : {
+                    background: 'rgba(14, 16, 20, 0.80)',
+                    borderRadius: Math.round(24 * captionScale),
+                    padding: `${padV}px ${padH}px ${padV + 2}px`,
+                    textAlign: 'center',
+                    fontFamily: FONT,
+                    fontWeight: 900,
+                    fontSize: size,
+                    lineHeight: 1.16,
+                    letterSpacing: -0.5,
+                    color: '#ffffff',
+                    boxShadow: '0 10px 30px rgba(0,0,0,0.45)',
+                    whiteSpace: 'nowrap',
+                  }
+            }
           >
             {runs.map((r, i) => (
-              <span key={i} style={{color: r.hi ? HI : '#ffffff'}}>
+              <span
+                key={i}
+                style={{
+                  color: r.hi ? HI : '#ffffff',
+                  fontSize: r.hi && captionEmphasisScale > 1.001 ? emSize : undefined,
+                  display: r.hi && captionEmphasisScale > 1.001 ? 'inline-block' : undefined,
+                  verticalAlign: r.hi && captionEmphasisScale > 1.001 ? 'baseline' : undefined,
+                }}
+              >
                 {r.s}
               </span>
             ))}
@@ -963,6 +1005,57 @@ export const Reel: React.FC<ReelProps> = (props) => {
               );
             })}
           </div>
+        </div>
+      );
+    }
+
+    if (layout === 'overlay_plain') {
+      const padTop = mp.top ?? 166;
+      const padL = mp.marginX ?? 44;
+      const padR = mp.rightSafeMargin ?? 140;
+      const lh = mp.lineHeight ?? Math.round(fs * 1.28);
+      const txtCol = mp.textColor ?? '#FFFFFF';
+      const bStyle = mp.bulletStyle ?? 'number';
+      const plainMuted = mp.mutedOpacity ?? 0.72;
+      return (
+        <div
+          style={{
+            position: 'absolute',
+            top: padTop,
+            left: padL,
+            right: padR,
+            display: 'flex',
+            flexDirection: 'column',
+            fontFamily: FONT,
+            pointerEvents: 'none',
+          }}
+        >
+          {visibleIndices.map((idx) => {
+            const item = items[idx];
+            const rev = calmReveal(item.t0);
+            const isNewest = idx === newestIdx;
+            const rowOp = rev * (isNewest ? 1.0 : plainMuted);
+            const prefix = bStyle === 'dot' ? '• ' : `${idx + 1}. `;
+            return (
+              <div
+                key={`mpp-${idx}`}
+                style={{
+                  opacity: rowOp,
+                  fontSize: fs,
+                  lineHeight: `${lh}px`,
+                  fontWeight: isNewest ? 800 : 700,
+                  letterSpacing: -0.3,
+                  color: txtCol,
+                  textShadow:
+                    '0 2px 6px rgba(0,0,0,0.92), 0 0 12px rgba(0,0,0,0.72), 1px 1px 0 rgba(0,0,0,0.8), -1px -1px 0 rgba(0,0,0,0.65)',
+                  whiteSpace: 'nowrap',
+                }}
+              >
+                {prefix}
+                {item.text}
+              </div>
+            );
+          })}
         </div>
       );
     }

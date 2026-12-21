@@ -600,20 +600,24 @@ def build_and_render(
     mp_cfg = effective_plan.get("memory_points")
     if isinstance(mp_cfg, dict) and mp_cfg.get("enabled", False):
         mp_layout = str(mp_cfg.get("layout", "top_band"))
+        default_top = 90 if mp_layout == "top_band" else (166 if mp_layout == "overlay_plain" else 220)
+        default_muted = 0.72 if mp_layout == "overlay_plain" else 0.58
         memory_points_props = {
             "enabled": True,
             "layout": mp_layout,
             "bandHeight": int(mp_cfg.get("band_height", 468)),
             "videoShiftY": int(mp_cfg.get("video_shift_y", 280)),
-            "top": int(mp_cfg.get("top", 90 if mp_layout == "top_band" else 220)),
+            "top": int(mp_cfg.get("top", default_top)),
             "side": str(mp_cfg.get("side", "left")),
             "width": int(mp_cfg.get("width", 360)),
             "marginX": int(mp_cfg.get("margin_x", 44)),
             "rightSafeMargin": int(mp_cfg.get("right_safe_margin", 140)),
             "fontSize": int(mp_cfg.get("font_size", 35 if mp_layout == "top_band" else 28)),
-            "mutedOpacity": float(mp_cfg.get("muted_opacity", 0.58)),
+            "lineHeight": int(mp_cfg.get("line_height", 36)),
+            "bulletStyle": str(mp_cfg.get("bullet_style", "number")),
+            "mutedOpacity": float(mp_cfg.get("muted_opacity", default_muted)),
             "bgColor": str(mp_cfg.get("bg_color", "#FAF1E4")),
-            "textColor": str(mp_cfg.get("text_color", "#0E1014")),
+            "textColor": str(mp_cfg.get("text_color", "#FFFFFF" if mp_layout == "overlay_plain" else "#0E1014")),
             "accentColor": str(mp_cfg.get("accent_color", "#E78B2F")),
             "items": [
                 {"t0": float(it["t0"]), "text": str(it["text"])}
@@ -639,6 +643,13 @@ def build_and_render(
     tmap_path = work / "timeline_map.json"
     tmap_path.write_text(json.dumps(timeline_map, indent=2), encoding="utf-8")
 
+    qa_sa = (effective_plan.get("qa") or {}).get("safe_area") or {}
+    caption_right_margin = (
+        int(qa_sa.get("right_px", 130)) + 8
+        if isinstance(qa_sa, dict) and qa_sa.get("enabled", False)
+        else 40
+    )
+
     # Build Remotion inputProps JSON
     reel_props = {
         "fps": fps,
@@ -651,6 +662,10 @@ def build_and_render(
         "memoryPoints": memory_points_props,
         "captionY": int(effective_plan.get("caption_y", 1255)),
         "captionScale": float(effective_plan.get("caption_scale", 1.0)),
+        "captionStyle": str(effective_plan.get("caption_style", "pill")),
+        "captionEmphasisScale": float(effective_plan.get("caption_emphasis_scale", 1.0)),
+        "captionAnimation": str(effective_plan.get("caption_animation", "pop")),
+        "captionRightMargin": caption_right_margin,
         "faceTrack": effective_plan.get("face_track") or [[0.0, width / 2.0, height * 0.44]],
         "shots": shots_for_props,
         "factCards": effective_plan.get("fact_cards") or [],

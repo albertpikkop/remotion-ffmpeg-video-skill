@@ -279,6 +279,154 @@ def _default_preview_picks(plan: dict[str, Any], dur_s: float) -> list[tuple[flo
     return picks
 
 
+def evaluate_safe_area(
+    plan: dict[str, Any],
+    width: int = 1080,
+    height: int = 1920,
+    font_path: Path | None = None,
+) -> dict[str, Any]:
+    """Verify every on-screen caption and active overlay stays inside platform safe-area margins."""
+    qa_cfg = plan.get("qa") or {}
+    sa_cfg = qa_cfg.get("safe_area") if isinstance(qa_cfg, dict) else None
+    enabled = bool(isinstance(sa_cfg, dict) and sa_cfg.get("enabled", False))
+    top_px = int((sa_cfg or {}).get("top_px", 220))
+    bottom_px = int((sa_cfg or {}).get("bottom_px", 380))
+    right_px = int((sa_cfg or {}).get("right_px", 130))
+    left_px = int((sa_cfg or {}).get("left_px", 40))
+
+    max_y = height - bottom_px
+    max_x = width - right_px
+    violations: list[str] = []
+
+    caption_y = int(plan.get("caption_y", 1255))
+    cap_scale = float(plan.get("caption_scale", 1.0))
+    cap_style = str(plan.get("caption_style", "pill"))
+    em_scale = float(plan.get("caption_emphasis_scale", 1.0))
+    right_margin = (right_px + 8) if enabled else 40
+    container_x0 = left_px
+    container_w = max(100, width - container_x0 - right_margin)
+
+    fp = font_path or FONT_BLACK
+    font_cache: dict[int, Any] = {}
+
+    def _measure_run(text: str, px: int) -> tuple[int, int]:
+        if px not in font_cache:
+            font_cache[px] = ImageFont.truetype(str(fp), max(12, px))
+        bbox = font_cache[px].getbbox(text or " ")
+        return max(0, int(bbox[2] - bbox[0])), max(px, int(bbox[3] - bbox[1]))
+
+    def _split_marked(text: str, highlights: list[str] | None) -> list[tuple[str, bool]]:
+        if "==" in text:
+            runs: list[tuple[str, bool]] = []
+            for part in re.split(r"(==.+?==)", text):
+                if not part:
+                    continue
+                if part.startswith("==") and part.endswith("==") and len(part) > 4:
+                    runs.append((part[2:-2], True))
+                else:
+                    runs.append((part, False))
+            return runs
+        his = [h for h in (highlights or []) if h]
+        if not his:
+            return [(text, False)]
+        runs = []
+        rest = text
+        while rest:
+            best = -1
+            bw = ""
+            for h in his:
+                idx = rest.lower().find(h.lower())
+                if idx >= 0 and (best < 0 or idx < best):
+                    best = idx
+                    bw = rest[idx : idx + len(h)]
+            if best < 0:
+                runs.append((rest, False))
+                break
+            if best > 0:
+                runs.append((rest[:best], False))
+            runs.append((bw, True))
+            rest = rest[best + len(bw) :]
+        return runs
+
+    max_cap_x1 = 0
+    max_cap_y1 = 0
+    min_cap_y0 = height
+    min_cap_x0 = width
+    checked_captions = 0
+
+    for i, cap in enumerate(plan.get("captions") or []):
+        if not isinstance(cap, dict):
+            continue
+        raw_txt = str(cap.get("text", ""))
+        clean_txt = raw_txt.replace("==", "")
+        ln = len(clean_txt)
+        base_size = 46 if ln > 29 else (52 if ln > 25 else (58 if ln > 21 else 66))
+        size = int(round(base_size * cap_scale))
+        em_size = int(round(size * em_scale))
+
+        runs = _split_marked(raw_txt, cap.get("highlights"))
+        total_w = 0
+        max_h = size
+        for seg_txt, is_hi in runs:
+            rw, rh = _measure_run(seg_txt, em_size if is_hi else size)
+            total_w += rw
+            max_h = max(max_h, rh)
+
+        pad_x = int(round(28 * cap_scale)) if cap_style == "pill" else 8
+        pad_y = int(round(14 * cap_scale)) if cap_style == "pill" else 6
+        box_w = total_w + pad_x * 2
+        box_h = int(round(max_h * 1.16)) + pad_y * 2
+
+        cx = container_x0 + container_w / 2.0
+        x0 = int(round(cx - box_w / 2.0))
+        x1 = int(round(cx + box_w / 2.0))
+        y0 = caption_y
+        y1 = caption_y + box_h
+
+        checked_captions += 1
+        min_cap_x0 = min(min_cap_x0, x0)
+        max_cap_x1 = max(max_cap_x1, x1)
+        min_cap_y0 = min(min_cap_y0, y0)
+        max_cap_y1 = max(max_cap_y1, y1)
+
+        if enabled:
+            if y0 < top_px:
+                violations.append(f"captions[{i}] ({clean_txt!r}) top y0={y0} < top_px={top_px}")
+            if y1 > max_y:
+                violations.append(f"captions[{i}] ({clean_txt!r}) bottom y1={y1} > {max_y} (bottom {bottom_px}px)")
+            if x0 < left_px:
+                violations.append(f"captions[{i}] ({clean_txt!r}) left x0={x0} < left_px={left_px}")
+            if x1 > max_x:
+                violations.append(f"captions[{i}] ({clean_txt!r}) right x1={x1} > {max_x} (right {right_px}px)")
+
+    if enabled:
+        logo = plan.get("brand_logo")
+        if isinstance(logo, dict) and logo.get("enabled", False):
+            ltop = int(logo.get("top", 120))
+            if ltop < top_px:
+                violations.append(f"brand_logo top={ltop} < top_px={top_px}")
+        for i, card in enumerate(plan.get("fact_cards") or []):
+            if isinstance(card, dict):
+                ctop = int(card.get("top", 282))
+                if ctop < top_px:
+                    violations.append(f"fact_cards[{i}] top={ctop} < top_px={top_px}")
+
+    return {
+        "enabled": enabled,
+        "margins": {"top_px": top_px, "bottom_px": bottom_px, "right_px": right_px, "left_px": left_px},
+        "safe_box": {"x0": left_px, "y0": top_px, "x1": max_x, "y1": max_y},
+        "checked_captions": checked_captions,
+        "caption_bounds": {
+            "min_x0": min_cap_x0 if checked_captions else None,
+            "max_x1": max_cap_x1 if checked_captions else None,
+            "min_y0": min_cap_y0 if checked_captions else None,
+            "max_y1": max_cap_y1 if checked_captions else None,
+        },
+        "violations": violations,
+        "passed": (len(violations) == 0) if enabled else True,
+    }
+
+
 def build_preview_sheet(
     mp4_path: Path,
     out_png: Path,
@@ -286,37 +434,41 @@ def build_preview_sheet(
     picks: list[tuple[float, str]],
     tmp_dir: Path,
 ) -> Path:
-    """Build 1 crisp 3x2 labeled 6-frame preview PNG."""
+    """Build 1 crisp labeled preview PNG (3x2 for up to 6 frames, 3x3 for 7 to 9 frames)."""
     tmp_dir.mkdir(parents=True, exist_ok=True)
-    tile_w, tile_h = 540, 960
-    pad = 24
-    header_h = 92
-    label_h = 56
-    W = pad * 4 + tile_w * 3
-    H = header_h + pad * 2 + (tile_h + label_h) * 2
+    selected = picks[:9]
+    n = max(1, len(selected))
+    cols = 3
+    rows = (n + cols - 1) // cols
+    tile_w, tile_h = (450, 800) if rows >= 3 else (540, 960)
+    pad = 22
+    header_h = 88
+    label_h = 52
+    W = pad * (cols + 1) + tile_w * cols
+    H = header_h + pad * rows + (tile_h + label_h) * rows + pad
 
     canvas = Image.new("RGB", (W, H), (18, 20, 24))
     draw = ImageDraw.Draw(canvas)
-    f_head = ImageFont.truetype(str(FONT_BLACK), 30)
-    f_lbl = ImageFont.truetype(str(FONT_BOLD), 21)
+    f_head = ImageFont.truetype(str(FONT_BLACK), 28 if rows >= 3 else 30)
+    f_lbl = ImageFont.truetype(str(FONT_BOLD), 18 if rows >= 3 else 21)
 
-    draw.text((pad, 28), title_header, fill=(248, 246, 240), font=f_head)
+    draw.text((pad, 26), title_header, fill=(248, 246, 240), font=f_head)
 
-    for idx, (ts, label) in enumerate(picks[:6]):
+    for idx, (ts, label) in enumerate(selected):
         frame_p = tmp_dir / f"preview_tile_{idx + 1}.png"
         _run([
             "ffmpeg", "-v", "error", "-y", "-ss", f"{ts:.3f}", "-i", str(mp4_path),
             "-frames:v", "1", str(frame_p),
         ])
         im = Image.open(frame_p).resize((tile_w, tile_h), Image.LANCZOS)
-        row = idx // 3
-        col = idx % 3
+        row = idx // cols
+        col = idx % cols
         x = pad + col * (tile_w + pad)
         y = header_h + row * (tile_h + label_h + pad)
         canvas.paste(im, (x, y))
         mm = int(ts // 60)
         ss = ts - mm * 60
-        draw.text((x + 6, y + tile_h + 14), f"{mm:02d}:{ss:04.1f}  |  {label}", fill=(255, 229, 107), font=f_lbl)
+        draw.text((x + 4, y + tile_h + 12), f"{mm:02d}:{ss:04.1f}  |  {label}", fill=(255, 229, 107), font=f_lbl)
 
     canvas.save(out_png, optimize=True)
     return out_png
@@ -505,12 +657,14 @@ def run_qa(
     full_text = " ".join(w["w"] for w in words)
     banned_counts = check_banned_terms_text(full_text, banned_terms)
 
-    # 5. Build 1 labeled 6-frame preview PNG
+    # 5. Build 1 labeled preview PNG (6 to 9 frames) + safe-area geometry verification
     raw_picks = qa_cfg.get("preview_picks")
     if isinstance(raw_picks, list) and len(raw_picks) >= 1:
-        picks = [(float(p[0]), str(p[1])) for p in raw_picks[:6]]
+        picks = [(float(p[0]), str(p[1])) for p in raw_picks[:9]]
     else:
         picks = _default_preview_picks(plan, dur_v)
+
+    safe_area_report = evaluate_safe_area(plan, width=exp_w, height=exp_h)
 
     title_prefix = str(plan.get("title") or name)
     header = f"{title_prefix} ({dur_v:.1f} s · {exp_w}x{exp_h} · {lufs:.1f} LUFS · sha256: {sha8})"
@@ -545,6 +699,7 @@ def run_qa(
     silences_ok = cut_eval["all_silences_pass"]
     end_hold_ok = cut_eval["end_hold_pass"]
     banned_ok = all(cnt == 0 for cnt in banned_counts.values())
+    safe_area_ok = bool(safe_area_report["passed"])
 
     checks = {
         "ffprobe_format_bt709_faststart_sync_gps": "PASS" if format_ok else "FAIL",
@@ -557,6 +712,8 @@ def run_qa(
         "whisper_end_hold_ge_min_s": "PASS" if end_hold_ok else "FAIL",
         "banned_terms_zero": "PASS" if banned_ok else "FAIL",
     }
+    if safe_area_report["enabled"]:
+        checks["safe_area_bounds_pass"] = "PASS" if safe_area_ok else "FAIL"
     passed = all(v == "PASS" for v in checks.values())
 
     # 7. Optional atomic immutable freeze on PASS (chmod 444; never overwrites a conflicting frozen file)
@@ -611,6 +768,7 @@ def run_qa(
         "min_end_hold_s": min_end_hold_s,
         "max_end_hold_s": max_end_hold_s,
         **cut_eval,
+        "safe_area": safe_area_report,
         "banned_term_counts": banned_counts,
         "full_text": full_text,
         "segments": seg_list,

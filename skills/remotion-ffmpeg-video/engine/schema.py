@@ -42,6 +42,17 @@ VALID_END_CTA_MODES = {
 VALID_MEMORY_POINT_LAYOUTS = {
     "top_band",
     "side_stack",
+    "overlay_plain",
+}
+
+VALID_CAPTION_STYLES = {
+    "pill",
+    "clean_text",
+}
+
+VALID_CAPTION_ANIMATIONS = {
+    "pop",
+    "calm",
 }
 
 SAFE_CARD_TOP_MIN = 280
@@ -269,8 +280,18 @@ def validate_plan(
         )
     if plan.get("caption_scale") is not None:
         cs = float(plan["caption_scale"])
-        if not (0.65 <= cs <= 1.15):
-            errors.append(f"caption_scale={cs} must be within [0.65..1.15].")
+        if not (0.65 <= cs <= 1.25):
+            errors.append(f"caption_scale={cs} must be within [0.65..1.25].")
+    caption_style = str(plan.get("caption_style", "pill"))
+    if caption_style not in VALID_CAPTION_STYLES:
+        errors.append(f"caption_style='{caption_style}' invalid; valid: {sorted(VALID_CAPTION_STYLES)}.")
+    caption_animation = str(plan.get("caption_animation", "pop"))
+    if caption_animation not in VALID_CAPTION_ANIMATIONS:
+        errors.append(f"caption_animation='{caption_animation}' invalid; valid: {sorted(VALID_CAPTION_ANIMATIONS)}.")
+    if plan.get("caption_emphasis_scale") is not None:
+        ces = float(plan["caption_emphasis_scale"])
+        if not (1.0 <= ces <= 1.45):
+            errors.append(f"caption_emphasis_scale={ces} must be within [1.0..1.45].")
 
     # 2. Source
     source = plan.get("source")
@@ -647,6 +668,17 @@ def validate_plan(
             sw = int(memory_points.get("width", 360))
             if not (220 <= sw <= 500):
                 errors.append(f"memory_points.width={sw} must be within [220..500].")
+        elif mp_layout == "overlay_plain":
+            mtop = int(memory_points.get("top", 166))
+            if not (110 <= mtop <= 420):
+                errors.append(f"memory_points.top={mtop} must be within [110..420] for overlay_plain.")
+            bstyle = str(memory_points.get("bullet_style", "number"))
+            if bstyle not in ("number", "dot"):
+                errors.append(f"memory_points.bullet_style='{bstyle}' invalid; expected 'number' or 'dot'.")
+            if memory_points.get("line_height") is not None:
+                lh = int(memory_points["line_height"])
+                if not (24 <= lh <= 56):
+                    errors.append(f"memory_points.line_height={lh} must be within [24..56].")
         mfs = int(memory_points.get("font_size", 35 if mp_layout == "top_band" else 28))
         if not (20 <= mfs <= 48):
             errors.append(f"memory_points.font_size={mfs} must be within [20..48].")
@@ -672,6 +704,25 @@ def validate_plan(
                 errors.append(
                     f"qa.max_end_hold_s={max_eh} must be within [{min_end_hold_cfg}..10.0]."
                 )
+        sa_cfg = qa_cfg.get("safe_area")
+        if isinstance(sa_cfg, dict) and sa_cfg.get("enabled", False):
+            sa_top = int(sa_cfg.get("top_px", 220))
+            sa_bot = int(sa_cfg.get("bottom_px", 380))
+            sa_right = int(sa_cfg.get("right_px", 130))
+            sa_left = int(sa_cfg.get("left_px", 40))
+            if not (0 <= sa_top < height and 0 <= sa_bot < height and sa_top + sa_bot < height):
+                errors.append(f"qa.safe_area vertical margins invalid: top={sa_top}, bottom={sa_bot}.")
+            if not (0 <= sa_left < width and 0 <= sa_right < width and sa_left + sa_right < width):
+                errors.append(f"qa.safe_area horizontal margins invalid: left={sa_left}, right={sa_right}.")
+            if caption_y < sa_top or caption_y > height - sa_bot - 40:
+                errors.append(
+                    f"caption_y={caption_y} violates qa.safe_area vertical zone [{sa_top}..{height - sa_bot - 40}]."
+                )
+            if isinstance(brand_logo, dict) and brand_logo.get("enabled", False):
+                if int(brand_logo.get("top", 120)) < sa_top:
+                    errors.append(
+                        f"brand_logo.top={brand_logo.get('top', 120)} violates qa.safe_area.top_px={sa_top}."
+                    )
 
     # 9. Privacy blur
     pblur = plan.get("privacy_blur")

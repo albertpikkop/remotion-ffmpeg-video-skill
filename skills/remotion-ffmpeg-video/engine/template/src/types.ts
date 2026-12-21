@@ -96,7 +96,7 @@ export type MemoryPointItem = {
   text: string;
 };
 
-export type MemoryPointsLayout = 'top_band' | 'side_stack';
+export type MemoryPointsLayout = 'top_band' | 'side_stack' | 'overlay_plain';
 
 export type MemoryPointsSpec = {
   enabled: boolean;
@@ -109,12 +109,17 @@ export type MemoryPointsSpec = {
   marginX?: number;
   rightSafeMargin?: number;
   fontSize?: number;
+  lineHeight?: number;
+  bulletStyle?: 'number' | 'dot';
   mutedOpacity?: number;
   bgColor?: string;
   textColor?: string;
   accentColor?: string;
   items: MemoryPointItem[];
 };
+
+export type CaptionStyle = 'pill' | 'clean_text';
+export type CaptionAnimation = 'pop' | 'calm';
 
 export type OverlayMode = 'standard' | 'clean_talking_head';
 
@@ -129,6 +134,10 @@ export type ReelProps = {
   memoryPoints?: MemoryPointsSpec | null;
   captionY: number;
   captionScale?: number;
+  captionStyle?: CaptionStyle;
+  captionEmphasisScale?: number;
+  captionAnimation?: CaptionAnimation;
+  captionRightMargin?: number;
   faceTrack: [number, number, number][];
   shots: ShotSpec[];
   factCards: FactCardSpec[];

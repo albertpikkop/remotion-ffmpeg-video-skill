@@ -32,6 +32,7 @@ from qa import (
     check_banned_terms_text,
     check_faststart_moov_first,
     evaluate_cut_gaps,
+    evaluate_safe_area,
     filter_hallucinated_silence_words,
     freeze_mp4_atomic,
     load_whisper_model,
@@ -402,13 +403,35 @@ class TestSchemaValidation(unittest.TestCase):
         self.assertFalse(res_term.ok)
         self.assertTrue(any("CompetitorBrand" in e for e in res_term.errors))
 
-        # side_stack layout also validates cleanly
+        # side_stack and overlay_plain layouts also validate cleanly
         side_plan = copy.deepcopy(plan)
         side_plan["caption_y"] = 1350
         side_plan["memory_points"]["layout"] = "side_stack"
         side_plan["memory_points"]["side"] = "left"
         res_side = validate_plan(side_plan, Path("."), check_files=False)
         self.assertTrue(res_side.ok, f"Valid side_stack plan should pass: {res_side.errors}")
+
+        plain_plan = copy.deepcopy(plan)
+        plain_plan["caption_y"] = 1350
+        plain_plan["memory_points"] = {
+            "enabled": True,
+            "layout": "overlay_plain",
+            "top": 166,
+            "font_size": 28,
+            "line_height": 36,
+            "bullet_style": "number",
+            "muted_opacity": 0.72,
+            "items": plan["memory_points"]["items"],
+        }
+        res_plain = validate_plan(plain_plan, Path("."), check_files=False)
+        self.assertTrue(res_plain.ok, f"Valid overlay_plain plan should pass: {res_plain.errors}")
+        self.assertEqual(res_plain.summary["memory_points_layout"], "overlay_plain")
+
+        bad_bstyle = copy.deepcopy(plain_plan)
+        bad_bstyle["memory_points"]["bullet_style"] = "star"
+        res_bstyle = validate_plan(bad_bstyle, Path("."), check_files=False)
+        self.assertFalse(res_bstyle.ok)
+        self.assertTrue(any("bullet_style" in e for e in res_bstyle.errors))
 
         # Timeline remapping preserves and shifts memory_points items cleanly
         orig_tl = compute_timeline(plan)
@@ -422,6 +445,60 @@ class TestSchemaValidation(unittest.TestCase):
         remapped = remap_plan_to_timeline(plan, orig_tl, new_tl, tight_pieces)
         self.assertEqual(len(remapped["memory_points"]["items"]), 3)
         self.assertAlmostEqual(remapped["memory_points"]["items"][2]["t0"], 11.0, places=2)
+
+    def test_clean_text_caption_emphasis_and_safe_area_qa(self):
+        plan = _base_plan()
+        plan["overlay_mode"] = "clean_talking_head"
+        plan["fact_cards"] = []
+        plan["end_cta"] = None
+        plan["caption_y"] = 1365
+        plan["caption_style"] = "clean_text"
+        plan["caption_emphasis_scale"] = 1.22
+        plan["caption_animation"] = "calm"
+        plan["captions"] = [
+            {"t0": 0.0, "t1": 2.0, "text": "se ==6.5== diya."},
+            {"t0": 2.0, "t1": 4.0, "text": "aur kya ==nahi karna==."},
+        ]
+        plan["qa"] = {
+            "safe_area": {
+                "enabled": True,
+                "top_px": 220,
+                "bottom_px": 380,
+                "right_px": 130,
+                "left_px": 40,
+            }
+        }
+        res = validate_plan(plan, Path("."), check_files=False)
+        self.assertTrue(res.ok, f"Clean captions + safe area plan should pass: {res.errors}")
+
+        sa_ok = evaluate_safe_area(plan, width=1080, height=1920)
+        self.assertTrue(sa_ok["passed"], f"Safe area violations: {sa_ok['violations']}")
+        self.assertLessEqual(sa_ok["caption_bounds"]["max_x1"], 1080 - 130)
+        self.assertLessEqual(sa_ok["caption_bounds"]["max_y1"], 1920 - 380)
+
+        # Oversized caption violating right 130px safe margin must FAIL QA gate
+        bad_wide = copy.deepcopy(plan)
+        bad_wide["captions"] = [{"t0": 0.0, "t1": 2.0, "text": "This overly wide caption line ==overflows right margin=="}]
+        bad_wide["caption_scale"] = 1.25
+        bad_wide["caption_emphasis_scale"] = 1.4
+        sa_wide = evaluate_safe_area(bad_wide, width=1080, height=1920)
+        self.assertFalse(sa_wide["passed"])
+        self.assertTrue(any("right" in v for v in sa_wide["violations"]))
+
+        # Caption entering bottom 380px zone must FAIL QA gate
+        bad_low = copy.deepcopy(plan)
+        bad_low["caption_y"] = 1520
+        sa_low = evaluate_safe_area(bad_low, width=1080, height=1920)
+        self.assertFalse(sa_low["passed"])
+        self.assertTrue(any("bottom" in v for v in sa_low["violations"]))
+
+        # Invalid caption_style or emphasis scale fails upfront validation
+        bad_style = copy.deepcopy(plan)
+        bad_style["caption_style"] = "neon_box"
+        self.assertFalse(validate_plan(bad_style, Path("."), check_files=False).ok)
+        bad_em = copy.deepcopy(plan)
+        bad_em["caption_emphasis_scale"] = 2.5
+        self.assertFalse(validate_plan(bad_em, Path("."), check_files=False).ok)
 
 
 class TestCutGapFreezeAndEnvCompat(unittest.TestCase):
