@@ -51,15 +51,36 @@ export type CaptionSpec = {
   highlights?: string[];
 };
 
+export type EndCtaMode = 'top_card' | 'lower_pill' | 'end_card';
+
 export type EndCtaSpec = {
   enabled: boolean;
+  mode?: EndCtaMode;
   start_s: number;
   badge?: string;
   title: string;
+  sub?: string;
+  url?: string;
   highlights?: string[];
   phone?: string;
   handle?: string;
   top?: number;
+  logoFile?: string;
+  logoWidth?: number;
+  bgColor?: string;
+  textColor?: string;
+  accentColor?: string;
+};
+
+export type BrandLogoSpec = {
+  enabled: boolean;
+  file: string;
+  position?: 'top_left' | 'top_right';
+  width?: number;
+  top?: number;
+  marginX?: number;
+  opacity?: number;
+  borderRadius?: number;
 };
 
 export type ThemeSpec = {
@@ -79,6 +100,7 @@ export type ReelProps = {
   durationInFrames: number;
   spineFile: string;
   overlayMode?: OverlayMode;
+  brandLogo?: BrandLogoSpec | null;
   captionY: number;
   faceTrack: [number, number, number][];
   shots: ShotSpec[];

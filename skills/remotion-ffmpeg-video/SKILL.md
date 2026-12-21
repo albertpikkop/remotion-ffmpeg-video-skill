@@ -187,11 +187,18 @@ decision in one compact `edit-plan.json`.
   are trimmed and split from the real audio waveform, with a centered equal-power crossfade
   (`crossfade_ms: 20`) for a natural 160 to 260 ms beat with zero clicks and zero A/V drift.
   Post-render QA fails on any clipped word (`< 150 ms`) OR dead air above `350 ms` at a cut
-  or anywhere inside speech (`longest_silence_ms <= 350`), and requires `end_hold_s >= 1.2`.
-- **Safe zones and close-up talking heads:** For close-up talking-head reels, set
-  `"overlay_mode": "clean_talking_head"` so face and head stay completely clear (no top-strip
-  fact cards or top-strip CTA over the speaker's head) and keep captions low (`caption_y`
-  inside `1230..1420`, below the chin and never over the mouth). In `"standard"` mode, keep
+  or anywhere inside speech (`longest_silence_ms <= 350`). Control the closing tail via
+  `end_hold_s`, `qa.min_end_hold_s`, and optional `qa.max_end_hold_s` (evaluating the face
+  tail separately when an `end_card` follows).
+- **Safe zones, close-up talking heads, corner logo, and end CTA:** For close-up talking-head
+  reels, set `"overlay_mode": "clean_talking_head"` so face and head stay completely clear (no
+  top-strip fact cards or top-strip CTA over the speaker's head) and keep captions low
+  (`caption_y` inside `1230..1420`, below the chin and never over the mouth). For a persistent
+  brand mark, set `brand_logo` (`enabled: true`, real locked logo `path`, `position: "top_left"`
+  or `"top_right"`, `width: 60..420`, `top: 80..260`, never over face, hair, or forehead). For
+  a closing call to action without overlapping the face or last caption, use `end_cta.mode:
+  "end_card"` (full-screen branded end card after a trimmed face tail) or `end_cta.mode:
+  "lower_pill"` (low caption-zone CTA after the last caption ends). In `"standard"` mode, keep
   `fact_cards[].top` inside `280..470` (or `1018..1120` during `letterbox_3box`).
 - **Natural framing and privacy blur:** Do not flip zoom/punch-in on every line; use subtle
   camera moves only where the thought changes, clean grade, and voice at `-14 LUFS`. Set

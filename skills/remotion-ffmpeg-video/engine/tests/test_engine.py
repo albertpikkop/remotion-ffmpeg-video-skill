@@ -280,6 +280,74 @@ class TestSchemaValidation(unittest.TestCase):
         self.assertFalse(res_mode.ok)
         self.assertTrue(any("overlay_mode" in e for e in res_mode.errors))
 
+    def test_brand_logo_and_end_cta_modes_validation(self):
+        plan = _base_plan()
+        plan["overlay_mode"] = "clean_talking_head"
+        plan["fact_cards"] = []
+        plan["end_hold_s"] = 2.0
+        plan["shots"][-1] = {"t0": 18.0, "t1": 20.0, "kind": "end_hold"}
+        plan["captions"] = [{"t0": 0.0, "t1": 18.15, "text": "Last spoken line"}]
+        plan["brand_logo"] = {
+            "enabled": True,
+            "path": "sample-logo.png",
+            "position": "top_left",
+            "width": 220,
+            "top": 120,
+            "margin_x": 44,
+            "opacity": 0.96,
+        }
+        plan["end_cta"] = {
+            "enabled": True,
+            "mode": "end_card",
+            "start_s": 18.2,
+            "title": "Sample CTA Headline",
+            "url": "example.com",
+            "logo_path": "sample-wordmark.svg",
+        }
+        res = validate_plan(plan, Path("."), check_files=False)
+        self.assertTrue(res.ok, f"Clean brand_logo + end_card plan should pass: {res.errors}")
+        self.assertTrue(res.summary["brand_logo_enabled"])
+        self.assertEqual(res.summary["end_cta_mode"], "end_card")
+
+        # Caption clashing with end_card start_s must fail
+        clash = copy.deepcopy(plan)
+        clash["captions"][0]["t1"] = 18.8
+        res_clash = validate_plan(clash, Path("."), check_files=False)
+        self.assertFalse(res_clash.ok)
+        self.assertTrue(any("overlaps captions" in e for e in res_clash.errors))
+
+        # lower_pill CTA allowed in clean_talking_head when clear of captions
+        low_cta = copy.deepcopy(plan)
+        low_cta["end_cta"] = {
+            "enabled": True,
+            "mode": "lower_pill",
+            "start_s": 18.2,
+            "top": 1340,
+            "title": "Sample CTA Headline",
+            "url": "example.com",
+        }
+        res_low = validate_plan(low_cta, Path("."), check_files=False)
+        self.assertTrue(res_low.ok, f"lower_pill CTA should pass: {res_low.errors}")
+
+        # Oversized or low brand_logo over face/forehead must fail
+        bad_logo = copy.deepcopy(plan)
+        bad_logo["brand_logo"]["top"] = 420
+        res_logo = validate_plan(bad_logo, Path("."), check_files=False)
+        self.assertFalse(res_logo.ok)
+        self.assertTrue(any("brand_logo.top" in e for e in res_logo.errors))
+
+        # QA face_tail_acoustic_s checks trimmed face tail before end_card separately from card hold
+        rms_card = np.full(1200, -48.0, dtype=np.float32)
+        rms_card[100:961] = -18.0  # speech ends 9.61 s, end_card starts 10.00 s (0.39 s face tail), file ends 12.00 s
+        words_card = [{"s": 9.10, "e": 9.50, "w": "done"}]
+        ev_card = evaluate_cut_gaps(
+            [], words_card, rms_card, floor_db=-48.0, dur_s=12.0,
+            min_end_hold_s=0.30, max_end_hold_s=0.65, end_card_start_s=10.0,
+        )
+        self.assertTrue(ev_card["end_hold_pass"])
+        self.assertAlmostEqual(ev_card["face_tail_acoustic_s"], 0.39, places=2)
+        self.assertAlmostEqual(ev_card["end_card_duration_s"], 2.0, places=2)
+
 
 class TestCutGapFreezeAndEnvCompat(unittest.TestCase):
     def test_cut_gap_pass_and_fail_thresholds(self):
@@ -433,6 +501,39 @@ class TestCutGapFreezeAndEnvCompat(unittest.TestCase):
         self.assertAlmostEqual(remapped["shots"][-1]["t1"], new_tl["total_seconds"], places=3)
         self.assertEqual(len(remapped["captions"]), 3)
         self.assertLess(remapped["captions"][1]["t0"], 3.7)
+
+    def test_short_end_hold_plan_setting_and_qa_bounds(self):
+        plan = _base_plan()
+        plan["end_hold_s"] = 0.20
+        plan["source"]["pause_tightening"] = {"enabled": True, "last_tail_ms": 160}
+        plan["shots"][-1] = {"t0": 18.0, "t1": 18.2, "kind": "end_hold", "scaleFrom": 1.05, "scaleTo": 1.07}
+        plan["qa"] = {"min_end_hold_s": 0.30, "max_end_hold_s": 0.65}
+        res = validate_plan(plan, Path("."), check_files=False)
+        self.assertTrue(res.ok, f"Short end_hold plan should validate cleanly: {res.errors}")
+        self.assertEqual(res.warnings, [])
+        tmap = compute_timeline(plan)
+        self.assertEqual(tmap["end_hold_frames"], 6)
+        self.assertAlmostEqual(tmap["end_hold_s"], 0.2, places=3)
+
+        # QA pass on ~0.4 s acoustic tail (0.5 s Whisper), fail on 1.5 s tail or clipped final word
+        rms_ok = np.full(1000, -48.0, dtype=np.float32)
+        rms_ok[100:961] = -18.0  # speech ends at 9.61 s -> 0.39 s acoustic tail
+        words_ok = [{"s": 9.10, "e": 9.50, "w": "done"}]
+        ev_ok = evaluate_cut_gaps([], words_ok, rms_ok, floor_db=-48.0, dur_s=10.0, min_end_hold_s=0.30, max_end_hold_s=0.65)
+        self.assertTrue(ev_ok["end_hold_pass"])
+        self.assertAlmostEqual(ev_ok["end_tail_acoustic_s"], 0.39, places=2)
+
+        rms_long = np.full(1000, -48.0, dtype=np.float32)
+        rms_long[100:850] = -18.0  # 1.50 s tail exceeds max_end_hold_s=0.65
+        words_long = [{"s": 8.00, "e": 8.40, "w": "done"}]
+        ev_long = evaluate_cut_gaps([], words_long, rms_long, floor_db=-48.0, dur_s=10.0, min_end_hold_s=0.30, max_end_hold_s=0.65)
+        self.assertFalse(ev_long["end_hold_pass"])
+
+        rms_clip = np.full(1000, -48.0, dtype=np.float32)
+        rms_clip[100:995] = -18.0  # 0.05 s acoustic tail -> clipped final word
+        words_clip = [{"s": 9.10, "e": 9.50, "w": "done"}]
+        ev_clip = evaluate_cut_gaps([], words_clip, rms_clip, floor_db=-48.0, dur_s=10.0, min_end_hold_s=0.30, max_end_hold_s=0.65)
+        self.assertFalse(ev_clip["end_hold_pass"])
 
     def test_filter_hallucinated_silence_words_drops_tail_phantoms(self):
         rms = np.full(1000, -48.0, dtype=np.float32)

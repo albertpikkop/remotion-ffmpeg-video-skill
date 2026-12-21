@@ -75,6 +75,9 @@ def evaluate_cut_gaps(
     max_silence_ms: int | None = 350,
     min_acoustic_pre_ms: int = 40,
     min_acoustic_post_ms: int = 20,
+    max_end_hold_s: float | None = None,
+    min_acoustic_end_tail_s: float = 0.15,
+    end_card_start_s: float | None = None,
 ) -> dict[str, Any]:
     """Pure, unit-testable cut-gap + dead-air ceiling + global silence + end-hold evaluator."""
     speech_mask, core_db, edge_db = detect_speech_mask(rms_db, floor_db, frame_ms=10)
@@ -174,7 +177,19 @@ def evaluate_cut_gaps(
     end_ac = acoustic_last_speech(dur_s)
     end_tail_whisper_s = float(round(dur_s - float(last_w["e"]), 3))
     end_tail_acoustic_s = float(round(dur_s - end_ac, 3))
-    end_hold_pass = bool(end_tail_whisper_s >= min_end_hold_s)
+    face_tail_acoustic_s = (
+        float(round(max(0.0, end_card_start_s - end_ac), 3))
+        if end_card_start_s is not None
+        else end_tail_acoustic_s
+    )
+    end_card_duration_s = (
+        float(round(max(0.0, dur_s - end_card_start_s), 3))
+        if end_card_start_s is not None
+        else 0.0
+    )
+    end_hold_floor_ok = (end_tail_whisper_s >= min_end_hold_s) and (face_tail_acoustic_s >= min_acoustic_end_tail_s)
+    end_hold_ceil_ok = max_end_hold_s is None or (face_tail_acoustic_s <= max_end_hold_s)
+    end_hold_pass = bool(end_hold_floor_ok and end_hold_ceil_ok)
 
     return {
         "cuts": cuts_rep,
@@ -191,6 +206,9 @@ def evaluate_cut_gaps(
         "final_word_end_s": float(last_w["e"]),
         "end_tail_whisper_s": end_tail_whisper_s,
         "end_tail_acoustic_s": end_tail_acoustic_s,
+        "face_tail_acoustic_s": face_tail_acoustic_s,
+        "end_card_start_s": end_card_start_s,
+        "end_card_duration_s": end_card_duration_s,
         "end_hold_pass": end_hold_pass,
     }
 
@@ -401,6 +419,7 @@ def run_qa(
     max_cut_gap_ms = int(qa_cfg["max_cut_gap_ms"]) if qa_cfg.get("max_cut_gap_ms") is not None else 350
     max_silence_ms = int(qa_cfg["max_silence_ms"]) if qa_cfg.get("max_silence_ms") is not None else max_cut_gap_ms
     min_end_hold_s = float(qa_cfg.get("min_end_hold_s", 0.5))
+    max_end_hold_s = float(qa_cfg["max_end_hold_s"]) if qa_cfg.get("max_end_hold_s") is not None else None
     whisper_prompt = str(qa_cfg.get("whisper_prompt", ""))
     language = str(qa_cfg.get("language", "en"))
     banned_terms = get_banned_terms(plan)
@@ -479,6 +498,8 @@ def run_qa(
         min_end_hold_s=min_end_hold_s,
         max_cut_gap_ms=max_cut_gap_ms,
         max_silence_ms=max_silence_ms,
+        max_end_hold_s=max_end_hold_s,
+        end_card_start_s=tmap.get("end_card_start_s"),
     )
 
     full_text = " ".join(w["w"] for w in words)
@@ -588,6 +609,7 @@ def run_qa(
         "max_cut_gap_ms": max_cut_gap_ms,
         "max_silence_ms": max_silence_ms,
         "min_end_hold_s": min_end_hold_s,
+        "max_end_hold_s": max_end_hold_s,
         **cut_eval,
         "banned_term_counts": banned_counts,
         "full_text": full_text,

@@ -28,12 +28,29 @@ VALID_OVERLAY_MODES = {
     "clean_talking_head",
 }
 
+VALID_LOGO_POSITIONS = {
+    "top_left",
+    "top_right",
+}
+
+VALID_END_CTA_MODES = {
+    "top_card",
+    "lower_pill",
+    "end_card",
+}
+
 SAFE_CARD_TOP_MIN = 280
 SAFE_CARD_TOP_MAX = 470
 SAFE_LETTERBOX_CARD_TOP_MIN = 1018
 SAFE_LETTERBOX_CARD_TOP_MAX = 1120
 SAFE_CAPTION_Y_MIN = 1230
 SAFE_CAPTION_Y_MAX = 1420
+SAFE_LOWER_CTA_TOP_MIN = 1230
+SAFE_LOWER_CTA_TOP_MAX = 1460
+SAFE_LOGO_TOP_MIN = 80
+SAFE_LOGO_TOP_MAX = 260
+SAFE_LOGO_WIDTH_MIN = 60
+SAFE_LOGO_WIDTH_MAX = 420
 
 SLUG_RE = re.compile(r"\A[a-zA-Z0-9][a-zA-Z0-9._-]*\Z")
 CROP_EXPR_RE = re.compile(r"\A[0-9a-zA-Z_+\-*/()., \t]+\Z")
@@ -325,11 +342,23 @@ def validate_plan(
                         if cw <= 0 or ch <= 0:
                             errors.append(f"pieces[{i}].crop dimensions must be positive (got {cw}x{ch}).")
 
+    qa_cfg_early = plan.get("qa") if isinstance(plan.get("qa"), dict) else {}
+    min_end_hold_cfg = float(qa_cfg_early.get("min_end_hold_s", 0.5))
+    pt_early = (source.get("pause_tightening") if isinstance(source, dict) else None) or plan.get("pause_tightening")
+    last_tail_s = (
+        float(pt_early.get("last_tail_ms", 160)) / 1000.0
+        if isinstance(pt_early, dict) and pt_early.get("enabled")
+        else 0.0
+    )
+
     end_hold_s = float(plan.get("end_hold_s", 1.2))
     if end_hold_s < 0:
         errors.append(f"end_hold_s ({end_hold_s}) must be >= 0.")
-    elif end_hold_s < 0.5:
-        warnings.append(f"end_hold_s={end_hold_s:.3f}s is below recommended 0.5s minimum end hold.")
+    elif (end_hold_s + last_tail_s) < min_end_hold_cfg:
+        warnings.append(
+            f"end_hold_s={end_hold_s:.3f}s (+ last_tail={last_tail_s:.3f}s) is below "
+            f"min_end_hold_s={min_end_hold_cfg:.3f}s."
+        )
 
     if errors:
         return ValidationResult(ok=False, errors=errors, warnings=warnings)
@@ -467,22 +496,85 @@ def validate_plan(
         if not str(cap.get("text", "")).strip():
             errors.append(f"captions[{i}] has empty text.")
 
-    # 8. End CTA
+    # 8. End CTA (top_card | lower_pill | end_card)
     end_cta = plan.get("end_cta")
     if isinstance(end_cta, dict) and end_cta.get("enabled", True):
+        cta_mode = str(end_cta.get("mode", "top_card"))
+        if cta_mode not in VALID_END_CTA_MODES:
+            errors.append(
+                f"end_cta.mode='{cta_mode}' invalid; valid: {sorted(VALID_END_CTA_MODES)}."
+            )
         st = float(end_cta.get("start_s", -1))
         if st < 0 or st >= total_s:
             errors.append(f"end_cta.start_s ({st}) must be within [0, {total_s}).")
-        cta_top = int(end_cta.get("top", 282))
-        if overlay_mode == "clean_talking_head" and cta_top < 1000:
-            errors.append(
-                f"end_cta.top={cta_top} is forbidden in overlay_mode='clean_talking_head' "
-                "(no top-strip CTA over the speaker's head)."
-            )
-        elif not (SAFE_CARD_TOP_MIN <= cta_top <= SAFE_CARD_TOP_MAX):
-            errors.append(f"end_cta.top={cta_top} outside safe strip [{SAFE_CARD_TOP_MIN}..{SAFE_CARD_TOP_MAX}].")
         if not str(end_cta.get("title", "")).strip():
             errors.append("end_cta.title must be non-empty when enabled.")
+
+        if cta_mode == "top_card":
+            cta_top = int(end_cta.get("top", 282))
+            if overlay_mode == "clean_talking_head" and cta_top < 1000:
+                errors.append(
+                    f"end_cta.top={cta_top} is forbidden in overlay_mode='clean_talking_head' "
+                    "(use end_cta.mode='lower_pill' or 'end_card' instead of a top-strip CTA over the head)."
+                )
+            elif not (SAFE_CARD_TOP_MIN <= cta_top <= SAFE_CARD_TOP_MAX):
+                errors.append(f"end_cta.top={cta_top} outside safe strip [{SAFE_CARD_TOP_MIN}..{SAFE_CARD_TOP_MAX}].")
+        elif cta_mode == "lower_pill":
+            cta_top = int(end_cta.get("top", caption_y))
+            if not (SAFE_LOWER_CTA_TOP_MIN <= cta_top <= SAFE_LOWER_CTA_TOP_MAX):
+                errors.append(
+                    f"end_cta.top={cta_top} outside lower CTA zone [{SAFE_LOWER_CTA_TOP_MIN}..{SAFE_LOWER_CTA_TOP_MAX}]."
+                )
+            for i, cap in enumerate(captions):
+                if isinstance(cap, dict) and float(cap.get("t1", 0)) > st + 0.02:
+                    errors.append(
+                        f"end_cta (mode='lower_pill', start_s={st}) overlaps captions[{i}] (t1={cap.get('t1')})."
+                    )
+                    break
+        elif cta_mode == "end_card":
+            if total_s - st < 0.45:
+                errors.append(
+                    f"end_cta (mode='end_card') duration ({total_s - st:.2f}s) must be >= 0.45s to remain readable."
+                )
+            for i, cap in enumerate(captions):
+                if isinstance(cap, dict) and float(cap.get("t1", 0)) > st + 0.02:
+                    errors.append(
+                        f"end_cta (mode='end_card', start_s={st}) overlaps captions[{i}] (t1={cap.get('t1')})."
+                    )
+                    break
+            if end_cta.get("logo_path") and check_files:
+                lp = resolve_asset_path(str(end_cta["logo_path"]), plan_dir, assets_dir)
+                if not lp.is_file():
+                    errors.append(f"end_cta.logo_path file not found: {lp}")
+
+    # 8a. Brand logo (optional small top-corner mark, never over face/forehead)
+    brand_logo = plan.get("brand_logo")
+    if isinstance(brand_logo, dict) and brand_logo.get("enabled", False):
+        if not brand_logo.get("path"):
+            errors.append("brand_logo.enabled is true but 'path' is missing.")
+        elif check_files:
+            logo_p = resolve_asset_path(str(brand_logo["path"]), plan_dir, assets_dir)
+            if not logo_p.is_file():
+                errors.append(f"brand_logo.path file not found: {logo_p}")
+        pos = str(brand_logo.get("position", "top_left"))
+        if pos not in VALID_LOGO_POSITIONS:
+            errors.append(f"brand_logo.position='{pos}' invalid; valid: {sorted(VALID_LOGO_POSITIONS)}.")
+        lw = int(brand_logo.get("width", 220))
+        if not (SAFE_LOGO_WIDTH_MIN <= lw <= SAFE_LOGO_WIDTH_MAX):
+            errors.append(
+                f"brand_logo.width={lw} outside safe corner bounds [{SAFE_LOGO_WIDTH_MIN}..{SAFE_LOGO_WIDTH_MAX}]."
+            )
+        ltop = int(brand_logo.get("top", 120))
+        if not (SAFE_LOGO_TOP_MIN <= ltop <= SAFE_LOGO_TOP_MAX):
+            errors.append(
+                f"brand_logo.top={ltop} outside safe corner strip [{SAFE_LOGO_TOP_MIN}..{SAFE_LOGO_TOP_MAX}]."
+            )
+        lmx = int(brand_logo.get("margin_x", 44))
+        if not (20 <= lmx <= 160):
+            errors.append(f"brand_logo.margin_x={lmx} must be within [20..160].")
+        lop = float(brand_logo.get("opacity", 0.96))
+        if not (0.2 <= lop <= 1.0):
+            errors.append(f"brand_logo.opacity={lop} must be within [0.2..1.0].")
 
     # 8b. QA thresholds
     qa_cfg = plan.get("qa") or {}
@@ -496,6 +588,12 @@ def validate_plan(
             max_sil = int(qa_cfg["max_silence_ms"])
             if max_sil < min_gap or max_sil > 2000:
                 errors.append(f"qa.max_silence_ms={max_sil} must be within [{min_gap}..2000].")
+        if qa_cfg.get("max_end_hold_s") is not None:
+            max_eh = float(qa_cfg["max_end_hold_s"])
+            if max_eh < min_end_hold_cfg or max_eh > 10.0:
+                errors.append(
+                    f"qa.max_end_hold_s={max_eh} must be within [{min_end_hold_cfg}..10.0]."
+                )
 
     # 9. Privacy blur
     pblur = plan.get("privacy_blur")
@@ -527,7 +625,7 @@ def validate_plan(
         if isinstance(cap, dict):
             texts_to_check.append((f"captions[{i}].text", str(cap.get("text", ""))))
     if isinstance(end_cta, dict) and end_cta.get("enabled", True):
-        for k in ("badge", "title", "phone", "handle"):
+        for k in ("badge", "title", "sub", "url", "phone", "handle"):
             texts_to_check.append((f"end_cta.{k}", str(end_cta.get(k, ""))))
 
     errors.extend(find_banned_hits(texts_to_check, banned))
@@ -549,6 +647,12 @@ def validate_plan(
             "fact_card_count": len(fact_cards),
             "caption_count": len(captions),
             "overlay_mode": overlay_mode,
+            "brand_logo_enabled": bool(isinstance(brand_logo, dict) and brand_logo.get("enabled")),
+            "end_cta_mode": (
+                str(end_cta.get("mode", "top_card"))
+                if isinstance(end_cta, dict) and end_cta.get("enabled", True)
+                else None
+            ),
             "pause_tightening_enabled": bool(
                 isinstance(source, dict)
                 and isinstance(source.get("pause_tightening") or plan.get("pause_tightening"), dict)

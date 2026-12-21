@@ -2,6 +2,18 @@
 
 ## Unreleased
 
+- `engine/raw_to_reel.py` corner brand logo, end-card / lower-pill CTA modes, and end-tail QA bounds:
+  - Adds first-class `brand_logo` plan option (`enabled`, `path`, `position: "top_left" | "top_right"`,
+    `width: 60..420`, `top: 80..260`, `margin_x`, `opacity`, `border_radius`) in `schema.py`, `spine.py`,
+    and `Reel.tsx` to display a real brand logo asset in a safe top corner without touching the face,
+    hair, or forehead.
+  - Extends `end_cta` with `mode: "top_card" | "lower_pill" | "end_card"`: `"lower_pill"` places a CTA
+    low in the caption zone after the last caption ends, and `"end_card"` fades cleanly into a branded
+    full-screen end card after a short trimmed face tail (with `title`, `url`, optional `logo_path`,
+    `bg_color`, `text_color`, `accent_color`, validated never to overlap captions).
+  - Adds optional `qa.max_end_hold_s`, `face_tail_acoustic_s`, and `end_card_duration_s` to `qa.py` so
+    short end tails (e.g. ~0.4 s on the speaker's face before a 1.5 to 2 s end card) are QA-verified
+    against both clipped final words and dead silent stares. Expands unit suite to 29 tests.
 - `engine/raw_to_reel.py` clean cuts, natural talking-head layout, and dead-air QA:
   - Adds `engine/audio_cuts.py` for SNR-adaptive waveform speech detection (ignoring detached
     breath inhales while preserving soft word endings), automatic edge trimming and intra-piece
