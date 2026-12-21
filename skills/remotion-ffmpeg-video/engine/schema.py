@@ -67,7 +67,7 @@ SAFE_LOWER_CTA_TOP_MAX = 1460
 SAFE_LOGO_TOP_MIN = 80
 SAFE_LOGO_TOP_MAX = 260
 SAFE_LOGO_WIDTH_MIN = 60
-SAFE_LOGO_WIDTH_MAX = 420
+SAFE_LOGO_WIDTH_MAX = 540
 
 SLUG_RE = re.compile(r"\A[a-zA-Z0-9][a-zA-Z0-9._-]*\Z")
 CROP_EXPR_RE = re.compile(r"\A[0-9a-zA-Z_+\-*/()., \t]+\Z")
@@ -682,16 +682,16 @@ def validate_plan(
             if not (220 <= sw <= 500):
                 errors.append(f"memory_points.width={sw} must be within [220..500].")
         elif mp_layout == "overlay_plain":
-            mtop = int(memory_points.get("top", 166))
-            if not (110 <= mtop <= 420):
-                errors.append(f"memory_points.top={mtop} must be within [110..420] for overlay_plain.")
+            mtop = int(memory_points.get("top", 120))
+            if not (90 <= mtop <= 420):
+                errors.append(f"memory_points.top={mtop} must be within [90..420] for overlay_plain.")
             bstyle = str(memory_points.get("bullet_style", "number"))
             if bstyle not in ("number", "dot"):
                 errors.append(f"memory_points.bullet_style='{bstyle}' invalid; expected 'number' or 'dot'.")
             if memory_points.get("line_height") is not None:
                 lh = int(memory_points["line_height"])
-                if not (24 <= lh <= 56):
-                    errors.append(f"memory_points.line_height={lh} must be within [24..56].")
+                if not (24 <= lh <= 64):
+                    errors.append(f"memory_points.line_height={lh} must be within [24..64].")
         mfs = int(memory_points.get("font_size", 35 if mp_layout == "top_band" else 28))
         if not (20 <= mfs <= 48):
             errors.append(f"memory_points.font_size={mfs} must be within [20..48].")

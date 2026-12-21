@@ -444,6 +444,19 @@ export const Reel: React.FC<ReelProps> = (props) => {
               'linear-gradient(to top, rgba(10,12,16,0.68) 0%, rgba(10,12,16,0.22) 55%, rgba(10,12,16,0) 100%)',
           }}
         />
+        {(sShot.topScrim ?? 0) > 0 ? (
+          <div
+            style={{
+              position: 'absolute',
+              left: 0,
+              right: 0,
+              top: 0,
+              height: 520,
+              background: `linear-gradient(to bottom, rgba(10,12,16,${sShot.topScrim}) 0%, rgba(10,12,16,${(sShot.topScrim ?? 0) * 0.55}) 58%, rgba(10,12,16,0) 100%)`,
+              pointerEvents: 'none',
+            }}
+          />
+        ) : null}
       </AbsoluteFill>
     );
   };
@@ -1012,13 +1025,13 @@ export const Reel: React.FC<ReelProps> = (props) => {
     }
 
     if (layout === 'overlay_plain') {
-      const padTop = mp.top ?? 262;
+      const padTop = mp.top ?? 120;
       const padL = mp.marginX ?? 44;
       const padR = mp.rightSafeMargin ?? 140;
-      const lh = mp.lineHeight ?? Math.round(fs * 1.24);
+      const lh = mp.lineHeight ?? Math.round(fs * 1.22);
       const txtCol = mp.textColor ?? '#FAF1E4';
       const bStyle = mp.bulletStyle ?? 'number';
-      const plainMuted = mp.mutedOpacity ?? 0.84;
+      const plainMuted = mp.mutedOpacity ?? 0.9;
       const accentNums = Boolean(mp.accentNumbers);
       return (
         <div
@@ -1046,11 +1059,11 @@ export const Reel: React.FC<ReelProps> = (props) => {
                   opacity: rowOp,
                   fontSize: fs,
                   lineHeight: `${lh}px`,
-                  fontWeight: isNewest ? 800 : 700,
-                  letterSpacing: -0.3,
+                  fontWeight: 800,
+                  letterSpacing: -0.4,
                   color: txtCol,
                   textShadow:
-                    '0 2px 6px rgba(0,0,0,0.92), 0 0 12px rgba(0,0,0,0.72), 1.5px 1.5px 0 rgba(0,0,0,0.85), -1px -1px 0 rgba(0,0,0,0.7)',
+                    '0 3px 10px rgba(0,0,0,0.95), 0 0 18px rgba(0,0,0,0.82), 1.5px 1.5px 0 rgba(0,0,0,0.88), -1px -1px 0 rgba(0,0,0,0.72)',
                   whiteSpace: 'nowrap',
                 }}
               >

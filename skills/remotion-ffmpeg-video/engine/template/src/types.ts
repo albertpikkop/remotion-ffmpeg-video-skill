@@ -26,6 +26,7 @@ export type ShotSpec = {
   botShiftY?: number;
   topEyeY?: number;
   topScale?: number;
+  topScrim?: number;
   hidePipAt?: number;
   pipSide?: 'right' | 'left';
   pipTop?: number;
