@@ -190,27 +190,33 @@ decision in one compact `edit-plan.json`.
   or anywhere inside speech (`longest_silence_ms <= 350`). Control the closing tail via
   `end_hold_s`, `qa.min_end_hold_s`, and optional `qa.max_end_hold_s` (evaluating the face
   tail separately when an `end_card` follows).
-- **Safe zones, close-up talking heads, clean captions, corner logo, memory points, and end CTA:** For close-up
+- **Safe zones, close-up talking heads, clean captions, corner logo, memory points, B-roll focus, and end CTA:** For close-up
   talking-head reels, set `"overlay_mode": "clean_talking_head"` so face and head stay
   completely clear (no top-strip fact cards or top-strip CTA over the speaker's head) and keep
   captions low (`caption_y` inside `1230..1420`, or up to `1520` when reframed below a
   `memory_points` `top_band`, with optional `caption_scale` `0.65..1.25`). For a clean portrait
-  reel where the face owns the frame, set `caption_style: "clean_text"` (bold white text with
-  soft dark shadow/outline, no box behind captions), `caption_emphasis_scale` (`1.0..1.45`, e.g.
-  `1.22` to enlarge `==highlighted==` anchor words alongside the emphasis colour so points stick
-  without a list), `caption_animation: "calm"` (smooth fade, no bounce), and `qa.safe_area`
-  (`enabled: true`, `top_px: 220`, `bottom_px: 380`, `right_px: 130`, `left_px: 40`) so
-  `validate-plan` and post-render QA verify every caption and overlay stays inside the portrait
-  Reels/Shorts safe zone. Keep `brand_logo.enabled: false` when the logo should appear only on
-  the end card (via `end_cta.logo_path`), or enable `brand_logo` (`path`, `position: "top_left"`
-  or `"top_right"`, `width: 60..420`, `top: 80..260`, never over face, hair, or forehead). For
-  optional persistent building takeaway bullets (1 to 5 short spoken points, calm entrance,
-  newest highlighted and older points gently dimmed, staying visible until the end card), use
-  `memory_points` (`layout: "overlay_plain"`, `"top_band"`, or `"side_stack"`). For a closing
-  call to action without overlapping the face or last caption, use `end_cta.mode: "end_card"`
-  (full-screen branded end card after a trimmed face tail) or `end_cta.mode: "lower_pill"`
-  (low caption-zone CTA after the last caption ends). In `"standard"` mode, keep
-  `fact_cards[].top` inside `280..470` (or `1018..1120` during `letterbox_3box`).
+  reel where the face owns the frame, set `caption_style: "clean_text"` (bold brand text with
+  soft dark shadow/outline, no box behind captions, optional `caption_weight`, `theme.captionColor`,
+  and `theme.highlight`), `caption_emphasis_scale` (`1.0..1.45`, e.g. `1.22` to enlarge
+  `==highlighted==` anchor words alongside the brand accent colour), `caption_animation: "calm"`
+  (smooth fade, no bounce), and `qa.safe_area` (`enabled: true`, `top_px: 220`, `bottom_px: 380`,
+  `right_px: 130`, `left_px: 40`, plus optional `face_clearance` with `eyebrow_y_min_px`,
+  `min_eyebrow_gap_px`, `mouth_y_min_px`, `mouth_y_max_px`, `min_mouth_gap_px`) so `validate-plan`
+  and post-render QA verify every caption, logo, and insight overlay stays inside the portrait
+  Reels/Shorts safe zone and strictly clear of eyes and mouth. Use `brand_logo` (`enabled: true`,
+  real locked wordmark `path` with no pill or duplicate monogram, `position: "top_left"` or
+  `"top_right"`, `width: 60..420`, `top: 80..260`, never over face or eyes) or keep
+  `brand_logo.enabled: false` to show the logo only on the end card (via `end_cta.logo_path`).
+  For persistent building takeaway bullets (1 to 5 short spoken points, calm entrance, newest
+  full opacity and older points gently dimmed, staying visible until the end card), use
+  `memory_points` (`layout: "overlay_plain"` with optional `accent_numbers: true`, `"top_band"`,
+  or `"side_stack"`). Declare real working/action B-roll clips in `broll[]` (supports `start_s`,
+  `max_in_s`, `speed`, `focus_x`, `focus_y`) and cut `broll_full` inserts cleanly on sentence
+  boundaries. For a closing call to action without overlapping the face or last caption, use
+  `end_cta.mode: "end_card"` (full-screen branded end card after a trimmed face tail) or
+  `end_cta.mode: "lower_pill"` (low caption-zone CTA after the last caption ends). In
+  `"standard"` mode, keep `fact_cards[].top` inside `280..470` (or `1018..1120` during
+  `letterbox_3box`).
 - **Natural framing and privacy blur:** Do not flip zoom/punch-in on every line; use subtle
   camera moves only where the thought changes, clean grade, and voice at `-14 LUFS`. Set
   `privacy_blur.enabled: false` unless private chats, names, numbers, or links actually appear
@@ -235,15 +241,17 @@ decision in one compact `edit-plan.json`.
 
 **Turn 2 (Deterministic render, automated QA, and 1-image sign-off):**
 
-1. Run `render`:
+1. Optional fast preview before full render:
+   `python3 "<this skill's folder>/engine/raw_to_reel.py" preview-sheet --plan "<workdir>/edit-plan.json" --assets-dir "<sources_dir>" --out "<workdir>"`
+2. Run `render`:
    `python3 "<this skill's folder>/engine/raw_to_reel.py" render --plan "<workdir>/edit-plan.json" --assets-dir "<sources_dir>" --out "<workdir>" --concurrency 2 --freeze-dir "<frozen_dir>"`
-2. Read `<workdir>/qa-report.json` and confirm `"status": "PASS"` across all automated gates
+3. Read `<workdir>/qa-report.json` and confirm `"status": "PASS"` across all automated gates
    (ffprobe/bt709/faststart/sync/GPS, loudness, blackdetect, freezedetect, cut clip check, cut
-   dead air `<= 350 ms`, longest internal silence `<= 350 ms`, end hold, banned terms, and
-   `safe_area_bounds_pass` when `qa.safe_area.enabled` is true).
-3. View the single multi-frame preview PNG (`qa_report.preview_png`, 6-frame 3x2 or 7 to 9-frame
-   3x3 grid via `qa.preview_picks`) to confirm framing, legibility, safe zones, and zero visual
-   defects.
+   dead air `<= 350 ms`, longest internal silence `<= 350 ms`, end hold, banned terms,
+   `safe_area_bounds_pass`, and `face_clearance_pass` when configured).
+4. View the single multi-frame preview PNG (`qa_report.preview_png`, up to 12 frames at
+   `540x960` tiles via `qa.preview_picks`) to confirm framing, legibility, safe zones, eyes and
+   mouth clearance, and zero visual defects.
 
 (The standalone `template/raw-to-reel` Remotion starter remains available as a learning reference
 for students inspecting the underlying components; production reels always use `engine/raw_to_reel.py`.)

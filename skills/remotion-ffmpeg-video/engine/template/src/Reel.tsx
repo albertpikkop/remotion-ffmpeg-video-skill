@@ -147,6 +147,7 @@ export const Reel: React.FC<ReelProps> = (props) => {
     captionStyle = 'pill',
     captionEmphasisScale = 1.0,
     captionAnimation = 'pop',
+    captionWeight = 900,
     captionRightMargin = 40,
     faceTrack,
     shots,
@@ -168,6 +169,7 @@ export const Reel: React.FC<ReelProps> = (props) => {
   const PAPER = theme?.paper ?? '#f6f2e9';
   const MUTED = theme?.muted ?? '#524e46';
   const DARK = theme?.dark ?? '#0e1014';
+  const CAP_COLOR = theme?.captionColor ?? '#ffffff';
 
   const frame = useCurrentFrame();
   const t = frame / fps;
@@ -817,11 +819,11 @@ export const Reel: React.FC<ReelProps> = (props) => {
                 ? {
                     textAlign: 'center',
                     fontFamily: FONT,
-                    fontWeight: 900,
+                    fontWeight: captionWeight,
                     fontSize: size,
                     lineHeight: 1.16,
                     letterSpacing: -0.6,
-                    color: '#ffffff',
+                    color: CAP_COLOR,
                     padding: '4px 8px',
                     textShadow:
                       '0 3px 10px rgba(0,0,0,0.92), 0 0 22px rgba(0,0,0,0.72), 2px 2px 0 rgba(0,0,0,0.85), -1.5px -1.5px 0 rgba(0,0,0,0.72)',
@@ -833,11 +835,11 @@ export const Reel: React.FC<ReelProps> = (props) => {
                     padding: `${padV}px ${padH}px ${padV + 2}px`,
                     textAlign: 'center',
                     fontFamily: FONT,
-                    fontWeight: 900,
+                    fontWeight: captionWeight,
                     fontSize: size,
                     lineHeight: 1.16,
                     letterSpacing: -0.5,
-                    color: '#ffffff',
+                    color: CAP_COLOR,
                     boxShadow: '0 10px 30px rgba(0,0,0,0.45)',
                     whiteSpace: 'nowrap',
                   }
@@ -847,7 +849,7 @@ export const Reel: React.FC<ReelProps> = (props) => {
               <span
                 key={i}
                 style={{
-                  color: r.hi ? HI : '#ffffff',
+                  color: r.hi ? HI : CAP_COLOR,
                   fontSize: r.hi && captionEmphasisScale > 1.001 ? emSize : undefined,
                   display: r.hi && captionEmphasisScale > 1.001 ? 'inline-block' : undefined,
                   verticalAlign: r.hi && captionEmphasisScale > 1.001 ? 'baseline' : undefined,
@@ -875,7 +877,7 @@ export const Reel: React.FC<ReelProps> = (props) => {
           ...posStyle,
           width: logo.width ?? 220,
           opacity: logo.opacity ?? 0.96,
-          filter: 'drop-shadow(0 6px 18px rgba(0,0,0,0.28))',
+          filter: 'drop-shadow(0 2px 6px rgba(0,0,0,0.88)) drop-shadow(0 0 12px rgba(0,0,0,0.55))',
         }}
       >
         <Img
@@ -1010,13 +1012,14 @@ export const Reel: React.FC<ReelProps> = (props) => {
     }
 
     if (layout === 'overlay_plain') {
-      const padTop = mp.top ?? 166;
+      const padTop = mp.top ?? 262;
       const padL = mp.marginX ?? 44;
       const padR = mp.rightSafeMargin ?? 140;
-      const lh = mp.lineHeight ?? Math.round(fs * 1.28);
-      const txtCol = mp.textColor ?? '#FFFFFF';
+      const lh = mp.lineHeight ?? Math.round(fs * 1.24);
+      const txtCol = mp.textColor ?? '#FAF1E4';
       const bStyle = mp.bulletStyle ?? 'number';
-      const plainMuted = mp.mutedOpacity ?? 0.72;
+      const plainMuted = mp.mutedOpacity ?? 0.84;
+      const accentNums = Boolean(mp.accentNumbers);
       return (
         <div
           style={{
@@ -1047,11 +1050,11 @@ export const Reel: React.FC<ReelProps> = (props) => {
                   letterSpacing: -0.3,
                   color: txtCol,
                   textShadow:
-                    '0 2px 6px rgba(0,0,0,0.92), 0 0 12px rgba(0,0,0,0.72), 1px 1px 0 rgba(0,0,0,0.8), -1px -1px 0 rgba(0,0,0,0.65)',
+                    '0 2px 6px rgba(0,0,0,0.92), 0 0 12px rgba(0,0,0,0.72), 1.5px 1.5px 0 rgba(0,0,0,0.85), -1px -1px 0 rgba(0,0,0,0.7)',
                   whiteSpace: 'nowrap',
                 }}
               >
-                {prefix}
+                {accentNums ? <span style={{color: accent}}>{prefix}</span> : prefix}
                 {item.text}
               </div>
             );

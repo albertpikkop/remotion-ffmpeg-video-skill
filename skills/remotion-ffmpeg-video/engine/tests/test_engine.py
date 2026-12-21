@@ -500,6 +500,87 @@ class TestSchemaValidation(unittest.TestCase):
         bad_em["caption_emphasis_scale"] = 2.5
         self.assertFalse(validate_plan(bad_em, Path("."), check_files=False).ok)
 
+    def test_memory_points_eyes_and_mouth_clearance_and_broll_focus(self):
+        plan = _base_plan()
+        plan["overlay_mode"] = "clean_talking_head"
+        plan["fact_cards"] = []
+        plan["end_cta"] = {"enabled": False}
+        plan["caption_y"] = 1365
+        plan["caption_style"] = "clean_text"
+        plan["caption_weight"] = 800
+        plan["broll"].append(
+            {"id": "desk", "path": "desk.mov", "speed": 1.0, "start_s": 5.0, "max_in_s": 4.0, "focus_x": 0.35, "focus_y": 0.5}
+        )
+        plan["memory_points"] = {
+            "enabled": True,
+            "layout": "overlay_plain",
+            "top": 262,
+            "margin_x": 44,
+            "right_safe_margin": 140,
+            "font_size": 24,
+            "line_height": 28,
+            "bullet_style": "number",
+            "accent_numbers": True,
+            "muted_opacity": 0.84,
+            "items": [
+                {"t0": 0.5, "text": "Point one"},
+                {"t0": 1.5, "text": "Point two"},
+                {"t0": 2.5, "text": "Point three"},
+                {"t0": 3.5, "text": "Point four"},
+                {"t0": 4.5, "text": "Point five"},
+            ],
+        }
+        plan["qa"] = {
+            "safe_area": {
+                "enabled": True,
+                "top_px": 220,
+                "bottom_px": 380,
+                "right_px": 130,
+                "left_px": 40,
+                "face_clearance": {
+                    "enabled": True,
+                    "eyebrow_y_min_px": 414,
+                    "min_eyebrow_gap_px": 10,
+                    "mouth_y_min_px": 940,
+                    "mouth_y_max_px": 1120,
+                    "min_mouth_gap_px": 40,
+                },
+            }
+        }
+        res = validate_plan(plan, Path("."), check_files=False)
+        self.assertTrue(res.ok, f"Expected valid plan with face_clearance & broll focus, got: {res.errors}")
+
+        # Passing clearance: list ends at 262 + 5*28 = 402 -> 12px above eyebrow 414; caption 1365 -> 245px below mouth 1120
+        sa_ok = evaluate_safe_area(plan, width=1080, height=1920)
+        self.assertTrue(sa_ok["passed"], f"Expected safe_area + face_clearance pass, got: {sa_ok['violations']}")
+        self.assertEqual(sa_ok["memory_points_bounds"]["y1"], 402)
+        self.assertEqual(sa_ok["face_clearance"]["eyebrow_gap_px"], 12)
+        self.assertEqual(sa_ok["face_clearance"]["mouth_gap_px"], 245)
+
+        # Too tall list encroaching on eyebrows MUST FAIL face_clearance
+        bad_brow = copy.deepcopy(plan)
+        bad_brow["memory_points"]["line_height"] = 36  # 262 + 5*36 = 442 > 414
+        sa_brow = evaluate_safe_area(bad_brow, width=1080, height=1920)
+        self.assertFalse(sa_brow["passed"])
+        self.assertFalse(sa_brow["face_clearance"]["passed"])
+        self.assertTrue(any("eyebrow_y_min_px" in v for v in sa_brow["face_clearance"]["violations"]))
+
+        # Captions encroaching on mouth MUST FAIL face_clearance
+        bad_mouth = copy.deepcopy(plan)
+        bad_mouth["qa"]["safe_area"]["face_clearance"]["mouth_y_max_px"] = 1350  # 1365 - 1350 = 15 < 40
+        sa_mouth = evaluate_safe_area(bad_mouth, width=1080, height=1920)
+        self.assertFalse(sa_mouth["passed"])
+        self.assertFalse(sa_mouth["face_clearance"]["passed"])
+        self.assertTrue(any("mouth_y_max_px" in v for v in sa_mouth["face_clearance"]["violations"]))
+
+        # Out-of-bounds broll focus_x or invalid caption_weight MUST FAIL schema validation
+        bad_fx = copy.deepcopy(plan)
+        bad_fx["broll"][-1]["focus_x"] = 1.5
+        self.assertFalse(validate_plan(bad_fx, Path("."), check_files=False).ok)
+        bad_cw = copy.deepcopy(plan)
+        bad_cw["caption_weight"] = 400
+        self.assertFalse(validate_plan(bad_cw, Path("."), check_files=False).ok)
+
 
 class TestCutGapFreezeAndEnvCompat(unittest.TestCase):
     def test_cut_gap_pass_and_fail_thresholds(self):
