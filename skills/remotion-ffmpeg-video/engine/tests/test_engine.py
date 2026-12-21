@@ -20,11 +20,19 @@ import numpy as np
 ENGINE_DIR = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ENGINE_DIR))
 
+from audio_cuts import (
+    crossfade_pcm_segments,
+    detect_speech_mask,
+    find_silences_between_speech,
+    remap_plan_to_timeline,
+    tighten_pieces_from_waveform,
+)
 from privacy_blur import blur_band_normconv, make_zone_mask
 from qa import (
     check_banned_terms_text,
     check_faststart_moov_first,
     evaluate_cut_gaps,
+    filter_hallucinated_silence_words,
     freeze_mp4_atomic,
     load_whisper_model,
     whisper_local_files_only,
@@ -35,6 +43,7 @@ from schema import (
     is_valid_crop_coord,
     is_valid_slug,
     load_plan,
+    map_source_to_timeline,
     map_timeline_to_source,
     validate_plan,
 )
@@ -235,21 +244,60 @@ class TestSchemaValidation(unittest.TestCase):
         self.assertAlmostEqual(map_timeline_to_source(0.0, tmap), 0.5, places=3)
         self.assertAlmostEqual(map_timeline_to_source(5.0, tmap), 5.5, places=3)
         self.assertAlmostEqual(map_timeline_to_source(11.0, tmap), 13.0, places=3)
+        self.assertAlmostEqual(map_source_to_timeline(5.5, tmap), 5.0, places=3)
+        self.assertAlmostEqual(map_source_to_timeline(11.2, tmap), 10.0, places=3)
+        self.assertAlmostEqual(map_source_to_timeline(13.0, tmap), 11.0, places=3)
+
+    def test_overlay_mode_clean_talking_head_validation(self):
+        plan = _base_plan()
+        plan["overlay_mode"] = "clean_talking_head"
+        plan["fact_cards"] = []
+        plan["end_cta"] = {"enabled": False, "start_s": 17.0, "title": "Unused"}
+        plan["caption_y"] = 1350
+        plan["privacy_blur"] = {"enabled": False, "regions": []}
+        res = validate_plan(plan, Path("."), check_files=False)
+        self.assertTrue(res.ok, f"Clean talking-head plan should pass: {res.errors}")
+        self.assertEqual(res.summary["overlay_mode"], "clean_talking_head")
+
+        # Top-strip fact card must fail in clean_talking_head mode
+        bad_card = copy.deepcopy(plan)
+        bad_card["fact_cards"] = [{"t0": 0.0, "t1": 3.0, "top": 282, "headline": "Over head"}]
+        res_card = validate_plan(bad_card, Path("."), check_files=False)
+        self.assertFalse(res_card.ok)
+        self.assertTrue(any("clean_talking_head" in e for e in res_card.errors))
+
+        # Top-strip enabled end_cta must fail in clean_talking_head mode
+        bad_cta = copy.deepcopy(plan)
+        bad_cta["end_cta"] = {"enabled": True, "start_s": 16.5, "top": 282, "title": "Over head CTA"}
+        res_cta = validate_plan(bad_cta, Path("."), check_files=False)
+        self.assertFalse(res_cta.ok)
+        self.assertTrue(any("clean_talking_head" in e for e in res_cta.errors))
+
+        # Invalid overlay_mode fails
+        bad_mode = copy.deepcopy(plan)
+        bad_mode["overlay_mode"] = "floating_forehead"
+        res_mode = validate_plan(bad_mode, Path("."), check_files=False)
+        self.assertFalse(res_mode.ok)
+        self.assertTrue(any("overlay_mode" in e for e in res_mode.errors))
 
 
 class TestCutGapFreezeAndEnvCompat(unittest.TestCase):
     def test_cut_gap_pass_and_fail_thresholds(self):
         rms = np.full(2000, -48.0, dtype=np.float32)
         rms[950:980] = -20.0
-        rms[1020:1840] = -20.0
+        rms[1008:1840] = -20.0
         words = [
             {"s": 9.40, "e": 9.80, "w": "filter"},
-            {"s": 10.22, "e": 10.50, "w": "next"},
+            {"s": 10.08, "e": 10.50, "w": "next"},
             {"s": 18.10, "e": 18.40, "w": "morning"},
         ]
         res_pass = evaluate_cut_gaps([10.0], words, rms, floor_db=-48.0, dur_s=20.0, min_cut_gap_ms=150, min_end_hold_s=0.5)
         self.assertTrue(res_pass["all_cuts_pass"])
+        self.assertTrue(res_pass["all_silences_pass"])
         self.assertEqual(res_pass["cuts"][0]["whisper_gap_ms"], 200)
+        self.assertEqual(res_pass["cuts"][0]["acoustic_pre_gap_ms"], 200)
+        self.assertEqual(res_pass["cuts"][0]["acoustic_post_gap_ms"], 80)
+        self.assertEqual(res_pass["cuts"][0]["acoustic_total_gap_ms"], 280)
         self.assertTrue(res_pass["end_hold_pass"])
         self.assertAlmostEqual(res_pass["end_tail_whisper_s"], 1.6, places=2)
 
@@ -257,6 +305,7 @@ class TestCutGapFreezeAndEnvCompat(unittest.TestCase):
         words_clipped[0]["e"] = 9.94
         res_fail = evaluate_cut_gaps([10.0], words_clipped, rms, floor_db=-48.0, dur_s=20.0, min_cut_gap_ms=150, min_end_hold_s=0.5)
         self.assertFalse(res_fail["all_cuts_pass"])
+        self.assertTrue(res_fail["cuts"][0]["clipped"])
         self.assertEqual(res_fail["cuts"][0]["whisper_gap_ms"], 60)
 
         words_short_end = copy.deepcopy(words)
@@ -264,20 +313,163 @@ class TestCutGapFreezeAndEnvCompat(unittest.TestCase):
         res_end_fail = evaluate_cut_gaps([10.0], words_short_end, rms, floor_db=-48.0, dur_s=20.0, min_cut_gap_ms=150, min_end_hold_s=0.5)
         self.assertFalse(res_end_fail["end_hold_pass"])
 
+    def test_dead_air_ceiling_and_internal_silence_fail(self):
+        # 420 ms dead air across cut (220 pre + 200 post) must FAIL max_cut_gap_ms=350
+        rms = np.full(2000, -48.0, dtype=np.float32)
+        rms[500:978] = -18.0
+        rms[1020:1840] = -18.0
+        words = [
+            {"s": 9.40, "e": 9.78, "w": "done"},
+            {"s": 10.20, "e": 10.60, "w": "next"},
+            {"s": 18.00, "e": 18.40, "w": "end"},
+        ]
+        res_dead = evaluate_cut_gaps([10.0], words, rms, floor_db=-48.0, dur_s=20.0, min_cut_gap_ms=150, max_cut_gap_ms=350)
+        self.assertFalse(res_dead["all_cuts_pass"])
+        self.assertFalse(res_dead["all_cuts_no_dead_air"])
+        self.assertTrue(res_dead["cuts"][0]["dead_air_excess"])
+        self.assertEqual(res_dead["cuts"][0]["acoustic_total_gap_ms"], 420)
+        self.assertEqual(res_dead["longest_silence_ms"], 420)
+
+        # Clipped incoming onset (loud speech right at cut t=10.00) must FAIL
+        rms_clip_in = np.full(2000, -48.0, dtype=np.float32)
+        rms_clip_in[940:982] = -18.0
+        rms_clip_in[1000:1840] = -18.0
+        words_in = [
+            {"s": 9.40, "e": 9.82, "w": "done"},
+            {"s": 10.00, "e": 10.40, "w": "cut"},
+            {"s": 18.00, "e": 18.40, "w": "end"},
+        ]
+        res_in = evaluate_cut_gaps([10.0], words_in, rms_clip_in, floor_db=-48.0, dur_s=20.0)
+        self.assertFalse(res_in["all_cuts_pass"])
+        self.assertTrue(res_in["cuts"][0]["clipped"])
+
+        # Clean 230ms cut BUT a 520ms internal teleprompter pause inside a kept piece -> silences gate FAILS
+        rms_int = np.full(2000, -48.0, dtype=np.float32)
+        rms_int[200:400] = -18.0
+        rms_int[452:984] = -18.0  # 520ms silence at 4.00..4.52s
+        rms_int[1007:1840] = -18.0  # 230ms clean cut at 10.00s
+        words_int = [
+            {"s": 9.40, "e": 9.84, "w": "done"},
+            {"s": 10.07, "e": 10.40, "w": "next"},
+            {"s": 18.00, "e": 18.40, "w": "end"},
+        ]
+        res_int = evaluate_cut_gaps([10.0], words_int, rms_int, floor_db=-48.0, dur_s=20.0, max_cut_gap_ms=350, max_silence_ms=350)
+        self.assertTrue(res_int["all_cuts_pass"])
+        self.assertFalse(res_int["all_silences_pass"])
+        self.assertEqual(res_int["longest_silence_ms"], 520)
+        self.assertEqual(res_int["longest_silence_window_s"], [4.0, 4.52])
+
     def test_whisper_post_cut_word_never_counted_as_pre_cut(self):
         rms = np.full(2000, -48.0, dtype=np.float32)
-        rms[920:950] = -20.0
-        rms[1002:1020] = -20.0
+        rms[950:978] = -20.0
+        rms[1006:1840] = -20.0
         words_smear = [
-            {"s": 9.20, "e": 9.50, "w": "done"},
-            {"s": 9.50, "e": 10.12, "w": "next"},
+            {"s": 9.50, "e": 9.78, "w": "done"},
+            {"s": 9.78, "e": 10.18, "w": "next"},
             {"s": 18.00, "e": 18.40, "w": "end"},
         ]
         res = evaluate_cut_gaps([10.0], words_smear, rms, floor_db=-48.0, dur_s=20.0, min_cut_gap_ms=150, min_end_hold_s=0.5)
         self.assertTrue(res["all_cuts_pass"])
         self.assertEqual(res["cuts"][0]["last_word"], "done")
         self.assertEqual(res["cuts"][0]["next_word"], "next")
-        self.assertEqual(res["cuts"][0]["whisper_gap_ms"], 500)
+        self.assertEqual(res["cuts"][0]["whisper_gap_ms"], 220)
+
+    def test_waveform_pause_tightening_and_timeline_remap(self):
+        # 20s recording at 10ms RMS steps, floor = -49 dB
+        rms = np.full(2000, -49.0, dtype=np.float32)
+        # Detached breath inhale at 0.80..0.95s (-32 dB) must be ignored
+        rms[80:95] = -32.0
+        # Piece 1 (0.50..8.50s): speech A at 1.40..3.40s, 700ms internal gap, speech B at 4.10..7.50s
+        rms[140:340] = -14.0
+        rms[410:750] = -14.0
+        # Piece 2 (10.00..15.00s): speech C at 10.60..14.10s
+        rms[1060:1410] = -14.0
+
+        mask, core_db, edge_db = detect_speech_mask(rms, -49.0)
+        self.assertFalse(bool(mask[85]), "Detached quiet breath inhale should not trigger speech mask")
+        self.assertTrue(bool(mask[200]))
+
+        pieces = [
+            {"id": "p1", "start": 0.50, "end": 8.50},
+            {"id": "p2", "start": 10.00, "end": 15.00},
+        ]
+        tight, rep = tighten_pieces_from_waveform(
+            pieces, rms, floor_db=-49.0, fps=30,
+            config={"target_tail_ms": 150, "target_lead_ms": 70, "max_internal_silence_ms": 300},
+        )
+        # Piece 1 must split into 2 sub-pieces, total 3 pieces
+        self.assertEqual(len(tight), 3)
+        self.assertEqual([p["id"] for p in tight], ["p1_a", "p1_b", "p2"])
+        self.assertEqual(len(rep[0]["internal_pauses_split"]), 1)
+        self.assertEqual(rep[0]["internal_pauses_split"][0]["duration_ms"], 700)
+
+        # Verify each tightened join lands in 160..260 ms beat
+        # Join 1 (p1_a -> p1_b): p1_a tail after 3.40 + p1_b lead before 4.10
+        j1_tail_ms = round((tight[0]["end"] - 3.40) * 1000)
+        j1_lead_ms = round((4.10 - tight[1]["start"]) * 1000)
+        self.assertTrue(145 <= j1_tail_ms <= 190, f"Unexpected j1 tail {j1_tail_ms}")
+        self.assertTrue(60 <= j1_lead_ms <= 85, f"Unexpected j1 lead {j1_lead_ms}")
+        self.assertTrue(160 <= j1_tail_ms + j1_lead_ms <= 265)
+
+        # Verify timeline remapping keeps shots contiguous and captions synced
+        plan = _base_plan()
+        plan["pieces"] = pieces
+        plan["shots"] = [
+            {"t0": 0.0, "t1": 8.0, "kind": "talking", "scaleFrom": 1.0, "scaleTo": 1.04},
+            {"t0": 8.0, "t1": 13.0, "kind": "talking", "scaleFrom": 1.04, "scaleTo": 1.06},
+            {"t0": 13.0, "t1": 14.0, "kind": "end_hold", "scaleFrom": 1.06, "scaleTo": 1.08},
+        ]
+        plan["captions"] = [
+            {"t0": 1.0, "t1": 2.8, "text": "First clause"},
+            {"t0": 3.7, "t1": 6.8, "text": "Second clause"},
+            {"t0": 8.7, "t1": 12.0, "text": "Third clause"},
+        ]
+        orig_tl = compute_timeline(plan)
+        tmp_plan = dict(plan)
+        tmp_plan["pieces"] = tight
+        new_tl = compute_timeline(tmp_plan)
+        remapped = remap_plan_to_timeline(plan, orig_tl, new_tl, tight)
+        self.assertAlmostEqual(remapped["shots"][0]["t0"], 0.0, places=3)
+        self.assertAlmostEqual(remapped["shots"][-1]["t1"], new_tl["total_seconds"], places=3)
+        self.assertEqual(len(remapped["captions"]), 3)
+        self.assertLess(remapped["captions"][1]["t0"], 3.7)
+
+    def test_filter_hallucinated_silence_words_drops_tail_phantoms(self):
+        rms = np.full(1000, -48.0, dtype=np.float32)
+        rms[100:800] = -16.0
+        words = [
+            {"s": 1.0, "e": 1.4, "w": "hello"},
+            {"s": 7.5, "e": 7.95, "w": "world"},
+            {"s": 8.05, "e": 9.8, "w": "phantom_silence_word"},
+            {"s": 9.8, "e": 9.8, "w": "phantom_zero_len"},
+        ]
+        kept = filter_hallucinated_silence_words(words, rms, floor_db=-48.0)
+        self.assertEqual([w["w"] for w in kept], ["hello", "world"])
+
+    def test_equal_power_crossfade_zero_drift_and_smooth_join(self):
+        sr = 48000
+        xf = 960  # 20ms
+        pre_h = xf // 2
+        post_h = xf - pre_h
+        # 3 segments with nominal 4800 samples each (100ms) + symmetric handles
+        rng = np.random.default_rng(42)
+        s1 = np.full(4800 + post_h, 0.25, dtype=np.float32)
+        s2 = np.full(4800 + pre_h + post_h, 0.25, dtype=np.float32)
+        s3 = np.full(4800 + pre_h, 0.25, dtype=np.float32)
+        joined = crossfade_pcm_segments([s1, s2, s3], crossfade_samples=xf, edge_fade_samples=0)
+        # Exact 0-sample drift: 3 * 4800 = 14400
+        self.assertEqual(len(joined), 14400)
+        # Verify no sharp click / sample jump at join 1 (index ~4800)
+        diffs = np.abs(np.diff(joined[4300:5300]))
+        self.assertLess(float(np.max(diffs)), 0.005)
+
+        # Uncorrelated noise keeps constant RMS across equal-power crossfade
+        n1 = rng.normal(0.0, 0.1, 4800 + post_h).astype(np.float32)
+        n2 = rng.normal(0.0, 0.1, 4800 + pre_h).astype(np.float32)
+        jn = crossfade_pcm_segments([n1, n2], crossfade_samples=xf, edge_fade_samples=0)
+        self.assertEqual(len(jn), 9600)
+        rms_mid = float(np.sqrt(np.mean(jn[4800 - pre_h : 4800 + post_h] ** 2)))
+        self.assertTrue(0.08 <= rms_mid <= 0.12, f"Unexpected crossfade noise RMS {rms_mid}")
 
     def test_banned_terms_transcript_check(self):
         counts = check_banned_terms_text(

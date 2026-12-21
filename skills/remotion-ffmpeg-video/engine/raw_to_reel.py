@@ -162,6 +162,7 @@ def _build_intake_grid(
 
 def cmd_probe_transcribe(args: argparse.Namespace) -> int:
     import numpy as np
+    from audio_cuts import compute_rms_db, detect_speech_mask, find_silences_between_speech, find_speech_islands
     from qa import load_whisper_model
     from spine import _find_quiet_room_tone_window, probe_video
 
@@ -188,8 +189,8 @@ def cmd_probe_transcribe(args: argparse.Namespace) -> int:
         str(wav_16k),
         language=args.language,
         word_timestamps=True,
-        beam_size=1,
-        vad_filter=True,
+        beam_size=2,
+        vad_filter=False,
         condition_on_previous_text=False,
         initial_prompt=args.prompt or None,
     )
@@ -203,9 +204,17 @@ def cmd_probe_transcribe(args: argparse.Namespace) -> int:
 
     raw_f32 = subprocess.check_output(["ffmpeg", "-v", "error", "-i", str(wav_16k), "-f", "f32le", "-"])
     x = np.frombuffer(raw_f32, dtype=np.float32)
-    n = len(x) // 160
-    rms_db = 20.0 * np.log10(np.sqrt(np.mean(x[: n * 160].reshape(n, 160) ** 2, axis=1)) + 1e-12)
-    floor_db = round(float(np.percentile(rms_db, 15)), 2)
+    rms_db, floor_db_raw = compute_rms_db(x, sample_rate=16000, frame_ms=10)
+    floor_db = round(floor_db_raw, 2)
+
+    speech_mask, core_db, edge_db = detect_speech_mask(rms_db, floor_db_raw, frame_ms=10)
+    speech_islands = [
+        {"s": round(a, 3), "e": round(b, 3), "dur_s": round(b - a, 3)}
+        for a, b in find_speech_islands(speech_mask, frame_ms=10)
+    ]
+    waveform_pauses = find_silences_between_speech(
+        rms_db, floor_db_raw, frame_ms=10, min_silence_ms=300, speech_mask=speech_mask
+    )
 
     cut_candidates = _detect_cut_candidates(words, rms_db, floor_db, min_gap_ms=150)
     room_tone = list(_find_quiet_room_tone_window(inp, meta["duration_s"]))
@@ -219,8 +228,12 @@ def cmd_probe_transcribe(args: argparse.Namespace) -> int:
         "source": meta,
         "language": info.language,
         "rms_floor_db": floor_db,
+        "speech_core_thresh_db": core_db,
+        "speech_edge_thresh_db": edge_db,
         "recommended_room_tone": room_tone,
         "intake_grid": str(grid_png),
+        "speech_islands": speech_islands,
+        "waveform_pauses_ge_300ms": waveform_pauses,
         "segments": segments,
         "words": words,
         "cut_candidates_ge_150ms": cut_candidates,
@@ -299,7 +312,7 @@ def cmd_render(args: argparse.Namespace) -> int:
     qa_report = run_qa(
         mp4_path=render_res["final_mp4"],
         timeline_map_path=render_res["timeline_map_path"],
-        plan=plan,
+        plan=render_res.get("effective_plan") or plan,
         out_dir=out_dir,
         freeze_dir=freeze_dir,
     )
@@ -313,10 +326,21 @@ def cmd_render(args: argparse.Namespace) -> int:
         "qa_report": str(out_dir / "qa-report.json"),
         "sha256_8": qa_report["sha256_8"],
         "size_mb": qa_report["size_mb"],
+        "duration_s": qa_report["video"]["duration_s"],
         "lufs": qa_report["audio"]["integrated_lufs"],
         "true_peak_dbfs": qa_report["audio"]["true_peak_dbfs"],
+        "longest_silence_ms": qa_report["longest_silence_ms"],
+        "longest_silence_window_s": qa_report["longest_silence_window_s"],
         "cuts": [
-            {"cut": c["cut"], "whisper_gap_ms": c["whisper_gap_ms"], "pass": c["pass"]}
+            {
+                "cut": c["cut"],
+                "cut_time_s": c["cut_time_s"],
+                "whisper_gap_ms": c["whisper_gap_ms"],
+                "acoustic_pre_gap_ms": c["acoustic_pre_gap_ms"],
+                "acoustic_post_gap_ms": c["acoustic_post_gap_ms"],
+                "acoustic_total_gap_ms": c["acoustic_total_gap_ms"],
+                "pass": c["pass"],
+            }
             for c in qa_report["cuts"]
         ],
         "end_tail_whisper_s": qa_report["end_tail_whisper_s"],

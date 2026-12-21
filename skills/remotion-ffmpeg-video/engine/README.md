@@ -38,7 +38,7 @@ Instead of spending 15 to 30 turns writing custom spine, Remotion, blur, QA, and
      --concurrency 2 \
      --freeze-dir /path/to/frozen-output
    ```
-2. Read `/tmp/reel-work/qa-report.json` (confirm `"status": "PASS"` across all 7 checks) and visually inspect the **1 single 6-frame preview PNG** (`/tmp/reel-work/qc/<name>-<8sha>-frames.png`). Done.
+2. Read `/tmp/reel-work/qa-report.json` (confirm `"status": "PASS"` across all 9 checks: format/bt709/faststart/sync/GPS, loudness, blackdetect, freezedetect, cut clip check, cut dead air `<= 350 ms`, longest internal silence `<= 350 ms`, end hold, banned terms) and visually inspect the **1 single 6-frame preview PNG** (`/tmp/reel-work/qc/<name>-<8sha>-frames.png`). Done.
 
 ---
 
@@ -91,13 +91,17 @@ python3 raw_to_reel.py render --plan <edit-plan.json> --out <workdir> [--assets-
 | `broll_full` | Full-screen running B-roll with slow zoom and bottom caption vignette | `clip`, `zoomFrom`, `zoomTo`, `origin` |
 | `end_hold` | Smooth slow-zoom hold on speaker over room-tone tail (prevents freeze frames) | `scaleFrom`, `scaleTo`, `panX`, `panY` |
 
-## Overlays, Privacy, and Quality Gates
+## Overlays, Pacing, Privacy, and Quality Gates
 
-- **`fact_cards`**: Warm cream editorial cards with `==highlighted==` syntax (or `highlights: []`). Safe `top` enforced to `280..470` (or `1018..1120` when inside a `letterbox_3box` shot).
-- **`captions`**: 2 to 4 word dark-pill kinetic captions with yellow `highlights`; safe `caption_y` enforced to `1230..1360`.
-- **`end_cta`**: Editorial End CTA card (`badge`, `title`, `phone`, `handle`, `start_s`).
-- **`privacy_blur`** (macOS): When `enabled: true`, runs Apple Vision `matte.swift` (`.accurate` person segmentation) and normalized-convolution Gaussian blur strictly behind the person matte over `regions: [{x0, y0, x1, y1, feather}]`.
+- **`overlay_mode`**: `"standard"` (default, allows top-strip `fact_cards` and `end_cta`) or `"clean_talking_head"` (for close-up talking heads: forbids top-strip `fact_cards` and top-strip `end_cta` over the speaker's head, defaults camera scale to `1.0` for natural framing).
+- **`source.pause_tightening`**: When `enabled: true`, detects real speech onset/offset from the 10 ms audio waveform (using SNR-adaptive hysteresis that ignores detached breath inhales), trims outgoing tails (`target_tail_ms: 150`) and incoming lead-ins (`target_lead_ms: 70`), splits and tightens long intra-piece pauses (`max_internal_silence_ms: 300`), and remaps `shots`, `captions`, `fact_cards`, `face_track`, and `end_cta` automatically to stay frame-synced.
+- **Equal-power audio crossfade**: `source.audio_polish.crossfade_ms` (default `20` ms) joins every cut and room-tone transition across symmetric handles with zero click and zero A/V drift.
+- **`fact_cards`**: Warm cream editorial cards with `==highlighted==` syntax (or `highlights: []`). Safe `top` enforced to `280..470` (or `1018..1120` when inside a `letterbox_3box` shot); forbidden in top strip when `overlay_mode: "clean_talking_head"`.
+- **`captions`**: 2 to 4 word dark-pill kinetic captions with yellow `highlights`; safe `caption_y` enforced to `1230..1420` (low, below the chin and never over the mouth).
+- **`end_cta`**: Editorial End CTA card (`badge`, `title`, `phone`, `handle`, `start_s`). Set `enabled: false` (or omit) in `clean_talking_head` mode.
+- **`privacy_blur`** (macOS): Keep `enabled: false` unless private chats, names, numbers, or links actually appear on a background screen. When `enabled: true`, runs Apple Vision `matte.swift` (`.accurate` person segmentation) and normalized-convolution Gaussian blur strictly behind the person matte over `regions: [{x0, y0, x1, y1, feather}]`.
 - **`pieces[].crop`**: Optional per-piece static rect or dynamic FFmpeg expression (`{x, y, w, h}`) to crop out old burned-in overlays cleanly.
+- **`qa` silence & clip gates**: Enforces no clipped outgoing or incoming words (`min_cut_gap_ms: 150`), no dead air above `max_cut_gap_ms` (default `350` ms) at cuts, and reports/enforces `longest_silence_ms <= max_silence_ms` (default `350` ms) anywhere inside speech.
 - **`banned_terms`**: Enforced upfront in `validate-plan` (all on-screen text) AND post-render in `qa.py` (Whisper transcript of the final MP4).
 
 ## Quick Validation Check (Sample Plan)

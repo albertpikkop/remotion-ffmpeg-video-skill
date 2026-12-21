@@ -130,6 +130,7 @@ export const Reel: React.FC<ReelProps> = (props) => {
     width,
     height,
     spineFile,
+    overlayMode = 'standard',
     captionY,
     faceTrack,
     shots,
@@ -138,6 +139,8 @@ export const Reel: React.FC<ReelProps> = (props) => {
     endCta,
     theme,
   } = props;
+
+  const isCleanTalkingHead = overlayMode === 'clean_talking_head';
 
   const HI = theme?.highlight ?? '#ffe56b';
   const INK = theme?.ink ?? '#18181b';
@@ -182,7 +185,7 @@ export const Reel: React.FC<ReelProps> = (props) => {
     const startF = f(sShot.t0);
     const dur = Math.max(1, f(sShot.t1) - startF);
     const prog = clamp((frame - startF) / dur, 0, 1);
-    const s0 = sShot.scaleFrom ?? 1.24;
+    const s0 = sShot.scaleFrom ?? (isCleanTalkingHead ? 1.0 : 1.24);
     const s1 = sShot.scaleTo ?? s0;
     const s = s0 + (s1 - s0) * prog;
     const [fx, fy] = faceAt(faceTrack, t, width, height);
@@ -623,6 +626,8 @@ export const Reel: React.FC<ReelProps> = (props) => {
 
   // 7. Warm cream editorial Fact Card
   const renderFactCard = (card: FactCardSpec, idx: number) => {
+    const top = card.top ?? 282;
+    if (isCleanTalkingHead && top < 1000) return null;
     const s = f(card.t0);
     const e = f(card.t1);
     if (frame < s || frame >= e) return null;
@@ -633,7 +638,7 @@ export const Reel: React.FC<ReelProps> = (props) => {
         key={`card-${idx}`}
         style={{
           position: 'absolute',
-          top: card.top ?? 282,
+          top,
           left: 0,
           width,
           display: 'flex',
@@ -760,6 +765,8 @@ export const Reel: React.FC<ReelProps> = (props) => {
   // 9. Editorial End CTA card
   const renderEndCta = (cta?: EndCtaSpec | null) => {
     if (!cta || !cta.enabled) return null;
+    const top = cta.top ?? 282;
+    if (isCleanTalkingHead && top < 1000) return null;
     const st = f(cta.start_s);
     if (frame < st) return null;
     const p = pop(st, 9);
@@ -767,7 +774,7 @@ export const Reel: React.FC<ReelProps> = (props) => {
       <div
         style={{
           position: 'absolute',
-          top: cta.top ?? 282,
+          top,
           left: 0,
           width,
           display: 'flex',
