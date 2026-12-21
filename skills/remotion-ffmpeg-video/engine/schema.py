@@ -67,7 +67,7 @@ SAFE_LOWER_CTA_TOP_MAX = 1460
 SAFE_LOGO_TOP_MIN = 80
 SAFE_LOGO_TOP_MAX = 260
 SAFE_LOGO_WIDTH_MIN = 60
-SAFE_LOGO_WIDTH_MAX = 420
+SAFE_LOGO_WIDTH_MAX = 540
 
 SLUG_RE = re.compile(r"\A[a-zA-Z0-9][a-zA-Z0-9._-]*\Z")
 CROP_EXPR_RE = re.compile(r"\A[0-9a-zA-Z_+\-*/()., \t]+\Z")
@@ -292,6 +292,10 @@ def validate_plan(
         ces = float(plan["caption_emphasis_scale"])
         if not (1.0 <= ces <= 1.45):
             errors.append(f"caption_emphasis_scale={ces} must be within [1.0..1.45].")
+    if plan.get("caption_weight") is not None:
+        cw = int(plan["caption_weight"])
+        if cw not in (700, 800, 900):
+            errors.append(f"caption_weight={cw} must be 700, 800, or 900.")
 
     # 2. Source
     source = plan.get("source")
@@ -424,6 +428,15 @@ def validate_plan(
             errors.append(f"broll[{i}] ('{bid}') speed={spd} out of bounds [0.25..2.5].")
         elif not (0.6 <= spd <= 1.0):
             warnings.append(f"broll[{i}] ('{bid}') speed={spd} is outside typical 0.6..1.0 range.")
+        for fk in ("focus_x", "focus_y"):
+            if b.get(fk) is not None:
+                fv = float(b[fk])
+                if not (0.0 <= fv <= 1.0):
+                    errors.append(f"broll[{i}] ('{bid}') {fk}={fv} must be within [0.0..1.0].")
+        if b.get("start_s") is not None and float(b["start_s"]) < 0:
+            errors.append(f"broll[{i}] ('{bid}') start_s must be >= 0.")
+        if b.get("max_in_s") is not None and float(b["max_in_s"]) <= 0:
+            errors.append(f"broll[{i}] ('{bid}') max_in_s must be > 0.")
         if check_files:
             bp = resolve_asset_path(str(b["path"]), plan_dir, assets_dir)
             if not bp.is_file():
@@ -669,16 +682,16 @@ def validate_plan(
             if not (220 <= sw <= 500):
                 errors.append(f"memory_points.width={sw} must be within [220..500].")
         elif mp_layout == "overlay_plain":
-            mtop = int(memory_points.get("top", 166))
-            if not (110 <= mtop <= 420):
-                errors.append(f"memory_points.top={mtop} must be within [110..420] for overlay_plain.")
+            mtop = int(memory_points.get("top", 120))
+            if not (90 <= mtop <= 420):
+                errors.append(f"memory_points.top={mtop} must be within [90..420] for overlay_plain.")
             bstyle = str(memory_points.get("bullet_style", "number"))
             if bstyle not in ("number", "dot"):
                 errors.append(f"memory_points.bullet_style='{bstyle}' invalid; expected 'number' or 'dot'.")
             if memory_points.get("line_height") is not None:
                 lh = int(memory_points["line_height"])
-                if not (24 <= lh <= 56):
-                    errors.append(f"memory_points.line_height={lh} must be within [24..56].")
+                if not (24 <= lh <= 64):
+                    errors.append(f"memory_points.line_height={lh} must be within [24..64].")
         mfs = int(memory_points.get("font_size", 35 if mp_layout == "top_band" else 28))
         if not (20 <= mfs <= 48):
             errors.append(f"memory_points.font_size={mfs} must be within [20..48].")
@@ -723,6 +736,27 @@ def validate_plan(
                     errors.append(
                         f"brand_logo.top={brand_logo.get('top', 120)} violates qa.safe_area.top_px={sa_top}."
                     )
+            if isinstance(memory_points, dict) and memory_points.get("enabled", False):
+                mp_lay = str(memory_points.get("layout", "top_band"))
+                if mp_lay in ("overlay_plain", "side_stack"):
+                    mp_top_val = int(memory_points.get("top", 220))
+                    if mp_top_val < sa_top:
+                        errors.append(
+                            f"memory_points.top={mp_top_val} violates qa.safe_area.top_px={sa_top}."
+                        )
+            fc_cfg = sa_cfg.get("face_clearance")
+            if isinstance(fc_cfg, dict) and fc_cfg.get("enabled", True):
+                for fk in ("eyebrow_y_min_px", "mouth_y_min_px", "mouth_y_max_px"):
+                    if fc_cfg.get(fk) is not None:
+                        fv = int(fc_cfg[fk])
+                        if not (0 < fv < height):
+                            errors.append(f"qa.safe_area.face_clearance.{fk}={fv} must be within (0..{height}).")
+                if (
+                    fc_cfg.get("mouth_y_min_px") is not None
+                    and fc_cfg.get("mouth_y_max_px") is not None
+                    and int(fc_cfg["mouth_y_max_px"]) <= int(fc_cfg["mouth_y_min_px"])
+                ):
+                    errors.append("qa.safe_area.face_clearance.mouth_y_max_px must be > mouth_y_min_px.")
 
     # 9. Privacy blur
     pblur = plan.get("privacy_blur")

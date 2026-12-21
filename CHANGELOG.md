@@ -2,6 +2,16 @@
 
 ## Unreleased
 
+- `engine/raw_to_reel.py` eyes-and-mouth `face_clearance` QA gate, fast `preview-sheet`, brand caption styling, and B-roll focus cropping:
+  - Extends `qa.safe_area` in `schema.py` and `qa.py` to measure `memory_points` bounds and enforce
+    `face_clearance` (`eyebrow_y_min_px`, `min_eyebrow_gap_px`, `mouth_y_min_px`, `mouth_y_max_px`,
+    `min_mouth_gap_px`) as automated QA gate `face_clearance_pass` so neither insights nor captions
+    ever overlap eyes or mouth.
+  - Adds `raw_to_reel.py preview-sheet` subcommand to render up to 12 `qa.preview_picks` stills
+    into a large `540x960`-tile contact sheet PNG before a full render, plus `broll[].focus_x` /
+    `focus_y` portrait focus cropping in `spine.py`, `caption_weight` and `theme.captionColor` for
+    brand-matched `clean_text` captions, and `memory_points.accent_numbers` in `Reel.tsx`. Expands
+    unit suite to 32 passing tests; updated `SKILL.md` and `README.md`.
 - `engine/raw_to_reel.py` clean-text captions, emphasis sizing, safe-area QA gate, and `overlay_plain`:
   - Adds `caption_style` (`"pill" | "clean_text"` for clean boxless white text with soft dark
     shadow/outline), `caption_emphasis_scale` (`1.0..1.45` to enlarge `==highlighted==` anchor

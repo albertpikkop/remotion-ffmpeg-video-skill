@@ -273,6 +273,91 @@ def cmd_validate_plan(args: argparse.Namespace) -> int:
     return 0 if res.ok else 1
 
 
+def cmd_preview_sheet(args: argparse.Namespace) -> int:
+    from qa import _default_preview_picks, evaluate_safe_area, stitch_preview_tiles
+    from schema import load_plan, validate_plan
+    from spine import build_and_render, run_cmd
+
+    plan_path = Path(args.plan).expanduser().resolve()
+    if not plan_path.is_file():
+        print(f"ERROR: plan file not found: {plan_path}", file=sys.stderr)
+        return 2
+
+    plan = load_plan(plan_path)
+    assets_dir = Path(args.assets_dir).expanduser().resolve() if args.assets_dir else None
+
+    val = validate_plan(plan, plan_path.parent, assets_dir=assets_dir, check_files=True)
+    if not val.ok:
+        print("VALIDATION FAILED: aborting preview sheet:", file=sys.stderr)
+        for err in val.errors:
+            print(f"  - {err}", file=sys.stderr)
+        return 1
+
+    out_dir = Path(args.out).expanduser().resolve()
+    out_dir.mkdir(parents=True, exist_ok=True)
+
+    prep = build_and_render(
+        plan=plan,
+        plan_dir=plan_path.parent,
+        workdir=out_dir,
+        assets_dir=assets_dir,
+        preview_only=True,
+    )
+    eff_plan = prep["effective_plan"]
+    tmap = prep["timeline_map"]
+    fps = int(eff_plan.get("fps", 30))
+    total_frames = int(tmap["total_frames"])
+    dur_s = float(tmap["total_seconds"])
+    exp_w = int(eff_plan.get("width", 1080))
+    exp_h = int(eff_plan.get("height", 1920))
+
+    sa_rep = evaluate_safe_area(eff_plan, width=exp_w, height=exp_h)
+
+    qa_cfg = eff_plan.get("qa") or {}
+    raw_picks = qa_cfg.get("preview_picks")
+    if isinstance(raw_picks, list) and len(raw_picks) >= 1:
+        picks = [(float(p[0]), str(p[1])) for p in raw_picks[:12]]
+    else:
+        picks = _default_preview_picks(eff_plan, dur_s)
+
+    qc_dir = out_dir / "qc"
+    tiles_dir = qc_dir / "preview_stills"
+    tiles_dir.mkdir(parents=True, exist_ok=True)
+    remotion_bin = prep["remotion_bin"]
+    reel_dir = prep["reel_dir"]
+    props_path = prep["reel_props_path"]
+
+    tile_entries: list[tuple[Path, float, str]] = []
+    for idx, (ts, label) in enumerate(picks):
+        frame_num = max(0, min(total_frames - 1, int(round(ts * fps))))
+        out_tile = tiles_dir / f"still_{idx + 1:02d}_f{frame_num}.png"
+        run_cmd(
+            [
+                str(remotion_bin), "still", "src/index.ts", "Reel", str(out_tile),
+                f"--frame={frame_num}",
+                f"--props={props_path}",
+            ],
+            cwd=reel_dir,
+        )
+        tile_entries.append((out_tile, ts, label))
+
+    name = str(eff_plan["name"])
+    title_prefix = str(eff_plan.get("title") or name)
+    out_png = Path(args.png).expanduser().resolve() if args.png else (qc_dir / f"{name}-preview-sheet.png")
+    header = f"{title_prefix} (Preview Sheet · {dur_s:.1f} s · {exp_w}x{exp_h})"
+    stitch_preview_tiles(tile_entries, out_png, header, tile_w=540, tile_h=960)
+
+    payload = {
+        "ok": bool(sa_rep["passed"]),
+        "preview_png": str(out_png),
+        "frames_rendered": len(tile_entries),
+        "duration_s": dur_s,
+        "safe_area": sa_rep,
+    }
+    print(json.dumps(payload, indent=2, ensure_ascii=False))
+    return 0 if sa_rep["passed"] else 1
+
+
 def cmd_render(args: argparse.Namespace) -> int:
     from qa import run_qa
     from schema import load_plan, validate_plan
@@ -369,6 +454,12 @@ def build_parser() -> argparse.ArgumentParser:
     p_val.add_argument("--assets-dir", default=None, help="Optional base directory for relative source/broll paths")
     p_val.add_argument("--skip-file-check", action="store_true", help="Skip checking whether asset files exist on disk")
 
+    p_prev = sub.add_parser("preview-sheet", help="Prep spine/B-roll and render large preview sheet PNG via Remotion stills before full render")
+    p_prev.add_argument("--plan", required=True, help="Path to edit-plan.json")
+    p_prev.add_argument("--out", required=True, help="Output working directory")
+    p_prev.add_argument("--assets-dir", default=None, help="Optional base directory for relative source/broll paths")
+    p_prev.add_argument("--png", default=None, help="Optional explicit output PNG path")
+
     p_ren = sub.add_parser("render", help="Render reel deterministically from edit-plan.json + run full QA + optional freeze")
     p_ren.add_argument("--plan", required=True, help="Path to edit-plan.json")
     p_ren.add_argument("--out", required=True, help="Output working directory")
@@ -392,6 +483,8 @@ def main() -> int:
         return cmd_probe_transcribe(args)
     if args.command == "validate-plan":
         return cmd_validate_plan(args)
+    if args.command == "preview-sheet":
+        return cmd_preview_sheet(args)
     if args.command == "render":
         return cmd_render(args)
     return 2

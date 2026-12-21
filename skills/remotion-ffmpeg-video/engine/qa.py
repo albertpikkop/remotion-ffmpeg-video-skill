@@ -411,6 +411,83 @@ def evaluate_safe_area(
                 if ctop < top_px:
                     violations.append(f"fact_cards[{i}] top={ctop} < top_px={top_px}")
 
+    # Memory points bounds + optional eyes-and-mouth face clearance check
+    mp = plan.get("memory_points")
+    mp_bounds: dict[str, Any] | None = None
+    if isinstance(mp, dict) and mp.get("enabled", False):
+        mp_layout = str(mp.get("layout", "top_band"))
+        mp_items = [it for it in (mp.get("items") or []) if isinstance(it, dict)]
+        mp_fs = int(mp.get("font_size", 35 if mp_layout == "top_band" else 28))
+        mp_lh = int(mp.get("line_height", max(mp_fs + 4, int(round(mp_fs * 1.28)))))
+        mp_top = int(mp.get("top", 90 if mp_layout == "top_band" else (166 if mp_layout == "overlay_plain" else 220)))
+        mp_mx = int(mp.get("margin_x", 44))
+        b_style = str(mp.get("bullet_style", "number"))
+        mp_x0 = mp_mx
+        mp_x1 = mp_mx
+        per_item_y1: list[int] = []
+        for idx, it in enumerate(mp_items):
+            pref = "• " if b_style == "dot" else f"{idx + 1}. "
+            rw, _ = _measure_run(pref + str(it.get("text", "")), mp_fs)
+            mp_x1 = max(mp_x1, mp_x0 + rw)
+            per_item_y1.append(mp_top + (idx + 1) * mp_lh)
+        mp_y0 = mp_top
+        mp_y1 = mp_top + len(mp_items) * mp_lh if mp_layout == "overlay_plain" else (
+            int(mp.get("band_height", 468)) if mp_layout == "top_band" else mp_top + len(mp_items) * (mp_lh + 22)
+        )
+        mp_bounds = {
+            "layout": mp_layout,
+            "x0": mp_x0,
+            "y0": mp_y0,
+            "x1": mp_x1,
+            "y1": mp_y1,
+            "count": len(mp_items),
+            "per_item_y1": per_item_y1,
+        }
+        if enabled and mp_layout in ("overlay_plain", "side_stack"):
+            if mp_y0 < top_px:
+                violations.append(f"memory_points top y0={mp_y0} < top_px={top_px}")
+            if mp_y1 > max_y:
+                violations.append(f"memory_points bottom y1={mp_y1} > {max_y} (bottom {bottom_px}px)")
+            if mp_x0 < left_px:
+                violations.append(f"memory_points left x0={mp_x0} < left_px={left_px}")
+            if mp_x1 > max_x:
+                violations.append(f"memory_points right x1={mp_x1} > {max_x} (right {right_px}px)")
+
+    fc_cfg = (sa_cfg or {}).get("face_clearance") if isinstance(sa_cfg, dict) else None
+    fc_enabled = bool(isinstance(fc_cfg, dict) and fc_cfg.get("enabled", True))
+    fc_violations: list[str] = []
+    eyebrow_gap_px: int | None = None
+    mouth_gap_px: int | None = None
+    if fc_enabled:
+        eb_y = fc_cfg.get("eyebrow_y_min_px")
+        min_eb_gap = int(fc_cfg.get("min_eyebrow_gap_px", 12))
+        mouth_y0 = fc_cfg.get("mouth_y_min_px")
+        mouth_y1 = fc_cfg.get("mouth_y_max_px")
+        min_m_gap = int(fc_cfg.get("min_mouth_gap_px", 40))
+
+        if mp_bounds is not None and mp_bounds["layout"] in ("overlay_plain", "side_stack"):
+            if eb_y is not None:
+                eyebrow_gap_px = int(eb_y) - int(mp_bounds["y1"])
+                if eyebrow_gap_px < min_eb_gap:
+                    fc_violations.append(
+                        f"memory_points bottom y1={mp_bounds['y1']} leaves only {eyebrow_gap_px}px above "
+                        f"eyebrow_y_min_px={int(eb_y)} (min required: {min_eb_gap}px)"
+                    )
+            if mouth_y0 is not None and mouth_y1 is not None:
+                if not (int(mp_bounds["y1"]) <= int(mouth_y0) or int(mp_bounds["y0"]) >= int(mouth_y1)):
+                    fc_violations.append(
+                        f"memory_points vertical span [{mp_bounds['y0']}..{mp_bounds['y1']}] overlaps "
+                        f"mouth zone [{int(mouth_y0)}..{int(mouth_y1)}]"
+                    )
+        if checked_captions and mouth_y1 is not None:
+            mouth_gap_px = int(min_cap_y0) - int(mouth_y1)
+            if mouth_gap_px < min_m_gap:
+                fc_violations.append(
+                    f"captions top y0={min_cap_y0} leaves only {mouth_gap_px}px below "
+                    f"mouth_y_max_px={int(mouth_y1)} (min required: {min_m_gap}px)"
+                )
+        violations.extend(fc_violations)
+
     return {
         "enabled": enabled,
         "margins": {"top_px": top_px, "bottom_px": bottom_px, "right_px": right_px, "left_px": left_px},
@@ -422,9 +499,61 @@ def evaluate_safe_area(
             "min_y0": min_cap_y0 if checked_captions else None,
             "max_y1": max_cap_y1 if checked_captions else None,
         },
+        "memory_points_bounds": mp_bounds,
+        "face_clearance": {
+            "enabled": fc_enabled,
+            "eyebrow_y_min_px": int(fc_cfg["eyebrow_y_min_px"]) if (fc_enabled and fc_cfg.get("eyebrow_y_min_px") is not None) else None,
+            "eyebrow_gap_px": eyebrow_gap_px,
+            "mouth_y_min_px": int(fc_cfg["mouth_y_min_px"]) if (fc_enabled and fc_cfg.get("mouth_y_min_px") is not None) else None,
+            "mouth_y_max_px": int(fc_cfg["mouth_y_max_px"]) if (fc_enabled and fc_cfg.get("mouth_y_max_px") is not None) else None,
+            "mouth_gap_px": mouth_gap_px,
+            "violations": fc_violations,
+            "passed": len(fc_violations) == 0,
+        },
         "violations": violations,
-        "passed": (len(violations) == 0) if enabled else True,
+        "passed": (len(violations) == 0) if (enabled or fc_enabled) else True,
     }
+
+
+def stitch_preview_tiles(
+    tile_entries: list[tuple[Path, float, str]],
+    out_png: Path,
+    title_header: str,
+    tile_w: int = 540,
+    tile_h: int = 960,
+) -> Path:
+    """Stitch already-rendered frame PNGs into one large crisp labeled preview contact sheet."""
+    selected = tile_entries[:12]
+    n = max(1, len(selected))
+    cols = 3
+    rows = (n + cols - 1) // cols
+    pad = 24
+    header_h = 92
+    label_h = 54
+    W = pad * (cols + 1) + tile_w * cols
+    H = header_h + pad * rows + (tile_h + label_h) * rows + pad
+
+    canvas = Image.new("RGB", (W, H), (18, 20, 24))
+    draw = ImageDraw.Draw(canvas)
+    f_head = ImageFont.truetype(str(FONT_BLACK), 30)
+    f_lbl = ImageFont.truetype(str(FONT_BOLD), 21)
+
+    draw.text((pad, 26), title_header, fill=(248, 246, 240), font=f_head)
+
+    for idx, (frame_p, ts, label) in enumerate(selected):
+        im = Image.open(frame_p).convert("RGB").resize((tile_w, tile_h), Image.LANCZOS)
+        row = idx // cols
+        col = idx % cols
+        x = pad + col * (tile_w + pad)
+        y = header_h + row * (tile_h + label_h + pad)
+        canvas.paste(im, (x, y))
+        mm = int(ts // 60)
+        ss = ts - mm * 60
+        draw.text((x + 4, y + tile_h + 12), f"{mm:02d}:{ss:04.1f}  |  {label}", fill=(250, 241, 228), font=f_lbl)
+
+    out_png.parent.mkdir(parents=True, exist_ok=True)
+    canvas.save(out_png, optimize=True)
+    return out_png
 
 
 def build_preview_sheet(
@@ -434,44 +563,18 @@ def build_preview_sheet(
     picks: list[tuple[float, str]],
     tmp_dir: Path,
 ) -> Path:
-    """Build 1 crisp labeled preview PNG (3x2 for up to 6 frames, 3x3 for 7 to 9 frames)."""
+    """Build 1 large crisp labeled preview PNG (up to 12 frames in 3x2, 3x3, or 3x4 grid)."""
     tmp_dir.mkdir(parents=True, exist_ok=True)
-    selected = picks[:9]
-    n = max(1, len(selected))
-    cols = 3
-    rows = (n + cols - 1) // cols
-    tile_w, tile_h = (450, 800) if rows >= 3 else (540, 960)
-    pad = 22
-    header_h = 88
-    label_h = 52
-    W = pad * (cols + 1) + tile_w * cols
-    H = header_h + pad * rows + (tile_h + label_h) * rows + pad
-
-    canvas = Image.new("RGB", (W, H), (18, 20, 24))
-    draw = ImageDraw.Draw(canvas)
-    f_head = ImageFont.truetype(str(FONT_BLACK), 28 if rows >= 3 else 30)
-    f_lbl = ImageFont.truetype(str(FONT_BOLD), 18 if rows >= 3 else 21)
-
-    draw.text((pad, 26), title_header, fill=(248, 246, 240), font=f_head)
-
+    selected = picks[:12]
+    tile_entries: list[tuple[Path, float, str]] = []
     for idx, (ts, label) in enumerate(selected):
         frame_p = tmp_dir / f"preview_tile_{idx + 1}.png"
         _run([
             "ffmpeg", "-v", "error", "-y", "-ss", f"{ts:.3f}", "-i", str(mp4_path),
             "-frames:v", "1", str(frame_p),
         ])
-        im = Image.open(frame_p).resize((tile_w, tile_h), Image.LANCZOS)
-        row = idx // cols
-        col = idx % cols
-        x = pad + col * (tile_w + pad)
-        y = header_h + row * (tile_h + label_h + pad)
-        canvas.paste(im, (x, y))
-        mm = int(ts // 60)
-        ss = ts - mm * 60
-        draw.text((x + 4, y + tile_h + 12), f"{mm:02d}:{ss:04.1f}  |  {label}", fill=(255, 229, 107), font=f_lbl)
-
-    canvas.save(out_png, optimize=True)
-    return out_png
+        tile_entries.append((frame_p, ts, label))
+    return stitch_preview_tiles(tile_entries, out_png, title_header, tile_w=540, tile_h=960)
 
 
 def whisper_local_files_only() -> bool:
@@ -657,10 +760,10 @@ def run_qa(
     full_text = " ".join(w["w"] for w in words)
     banned_counts = check_banned_terms_text(full_text, banned_terms)
 
-    # 5. Build 1 labeled preview PNG (6 to 9 frames) + safe-area geometry verification
+    # 5. Build 1 labeled preview PNG (up to 12 frames) + safe-area / face-clearance verification
     raw_picks = qa_cfg.get("preview_picks")
     if isinstance(raw_picks, list) and len(raw_picks) >= 1:
-        picks = [(float(p[0]), str(p[1])) for p in raw_picks[:9]]
+        picks = [(float(p[0]), str(p[1])) for p in raw_picks[:12]]
     else:
         picks = _default_preview_picks(plan, dur_v)
 
@@ -714,6 +817,9 @@ def run_qa(
     }
     if safe_area_report["enabled"]:
         checks["safe_area_bounds_pass"] = "PASS" if safe_area_ok else "FAIL"
+    fc_rep = safe_area_report.get("face_clearance") or {}
+    if fc_rep.get("enabled"):
+        checks["face_clearance_pass"] = "PASS" if fc_rep.get("passed") else "FAIL"
     passed = all(v == "PASS" for v in checks.values())
 
     # 7. Optional atomic immutable freeze on PASS (chmod 444; never overwrites a conflicting frozen file)

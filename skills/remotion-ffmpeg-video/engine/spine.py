@@ -185,8 +185,12 @@ def _prepare_broll_clip(
     fps: int,
     start_s: float | None = None,
     max_in_s: float | None = None,
+    focus_x: float = 0.5,
+    focus_y: float = 0.5,
 ) -> None:
     info = probe_video(src)
+    fx = max(0.0, min(1.0, float(focus_x)))
+    fy = max(0.0, min(1.0, float(focus_y)))
     vf_parts: list[str] = []
     if info["is_hdr"]:
         vf_parts.append("colorspace=all=bt709:iall=bt2020:fast=0")
@@ -194,7 +198,7 @@ def _prepare_broll_clip(
         f"setpts=PTS/{speed:.4f}",
         f"fps={fps}",
         f"scale={width}:{height}:force_original_aspect_ratio=increase:flags=lanczos",
-        f"crop={width}:{height}",
+        f"crop={width}:{height}:(iw-{width})*{fx:.4f}:(ih-{height})*{fy:.4f}",
         "setsar=1",
         "format=yuv420p",
     ])
@@ -223,6 +227,7 @@ def build_and_render(
     assets_dir: Path | None = None,
     concurrency: int = 2,
     crf: int = 18,
+    preview_only: bool = False,
 ) -> dict[str, Any]:
     """Execute the full deterministic render pipeline from validated edit-plan.json."""
     workdir = workdir.resolve()
@@ -516,6 +521,8 @@ def build_and_render(
             fps=fps,
             start_s=float(b["start_s"]) if b.get("start_s") is not None else None,
             max_in_s=float(b["max_in_s"]) if b.get("max_in_s") is not None else None,
+            focus_x=float(b.get("focus_x", 0.5)),
+            focus_y=float(b.get("focus_y", 0.5)),
         )
         print(f"[broll] Prepped {bid}.mp4 ({spd}x -> {fps}fps)", flush=True)
 
@@ -601,7 +608,7 @@ def build_and_render(
     if isinstance(mp_cfg, dict) and mp_cfg.get("enabled", False):
         mp_layout = str(mp_cfg.get("layout", "top_band"))
         default_top = 90 if mp_layout == "top_band" else (166 if mp_layout == "overlay_plain" else 220)
-        default_muted = 0.72 if mp_layout == "overlay_plain" else 0.58
+        default_muted = 0.84 if mp_layout == "overlay_plain" else 0.58
         memory_points_props = {
             "enabled": True,
             "layout": mp_layout,
@@ -615,9 +622,10 @@ def build_and_render(
             "fontSize": int(mp_cfg.get("font_size", 35 if mp_layout == "top_band" else 28)),
             "lineHeight": int(mp_cfg.get("line_height", 36)),
             "bulletStyle": str(mp_cfg.get("bullet_style", "number")),
+            "accentNumbers": bool(mp_cfg.get("accent_numbers", False)),
             "mutedOpacity": float(mp_cfg.get("muted_opacity", default_muted)),
             "bgColor": str(mp_cfg.get("bg_color", "#FAF1E4")),
-            "textColor": str(mp_cfg.get("text_color", "#FFFFFF" if mp_layout == "overlay_plain" else "#0E1014")),
+            "textColor": str(mp_cfg.get("text_color", "#FAF1E4" if mp_layout == "overlay_plain" else "#0E1014")),
             "accentColor": str(mp_cfg.get("accent_color", "#E78B2F")),
             "items": [
                 {"t0": float(it["t0"]), "text": str(it["text"])}
@@ -665,6 +673,7 @@ def build_and_render(
         "captionStyle": str(effective_plan.get("caption_style", "pill")),
         "captionEmphasisScale": float(effective_plan.get("caption_emphasis_scale", 1.0)),
         "captionAnimation": str(effective_plan.get("caption_animation", "pop")),
+        "captionWeight": int(effective_plan.get("caption_weight", 900)),
         "captionRightMargin": caption_right_margin,
         "faceTrack": effective_plan.get("face_track") or [[0.0, width / 2.0, height * 0.44]],
         "shots": shots_for_props,
@@ -677,8 +686,19 @@ def build_and_render(
     props_path.write_text(json.dumps(reel_props, indent=2, ensure_ascii=False), encoding="utf-8")
 
     # Render via locked Remotion composition
-    video_only = work / "video_only.mp4"
     remotion_bin = reel_dir / "node_modules" / ".bin" / "remotion"
+    if preview_only:
+        return {
+            "final_mp4": None,
+            "reel_dir": reel_dir,
+            "remotion_bin": remotion_bin,
+            "timeline_map_path": tmap_path,
+            "reel_props_path": props_path,
+            "timeline_map": timeline_map,
+            "effective_plan": effective_plan,
+        }
+
+    video_only = work / "video_only.mp4"
     print(f"[remotion] Rendering {total_frames} frames (concurrency={concurrency})...", flush=True)
     run_cmd(
         [

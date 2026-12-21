@@ -26,6 +26,7 @@ export type ShotSpec = {
   botShiftY?: number;
   topEyeY?: number;
   topScale?: number;
+  topScrim?: number;
   hidePipAt?: number;
   pipSide?: 'right' | 'left';
   pipTop?: number;
@@ -89,6 +90,7 @@ export type ThemeSpec = {
   paper?: string;
   muted?: string;
   dark?: string;
+  captionColor?: string;
 };
 
 export type MemoryPointItem = {
@@ -111,6 +113,7 @@ export type MemoryPointsSpec = {
   fontSize?: number;
   lineHeight?: number;
   bulletStyle?: 'number' | 'dot';
+  accentNumbers?: boolean;
   mutedOpacity?: number;
   bgColor?: string;
   textColor?: string;
@@ -137,6 +140,7 @@ export type ReelProps = {
   captionStyle?: CaptionStyle;
   captionEmphasisScale?: number;
   captionAnimation?: CaptionAnimation;
+  captionWeight?: number;
   captionRightMargin?: number;
   faceTrack: [number, number, number][];
   shots: ShotSpec[];
