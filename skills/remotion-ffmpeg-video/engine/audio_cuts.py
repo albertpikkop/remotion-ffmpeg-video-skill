@@ -413,6 +413,17 @@ def remap_plan_to_timeline(
             ecta["start_s"] = min(max(0.0, rmap(float(ecta["start_s"]))), max(0.0, new_total - 0.1))
         out["end_cta"] = ecta
 
+    # Remap memory_points items
+    if isinstance(plan.get("memory_points"), dict):
+        mp = dict(plan["memory_points"])
+        if isinstance(mp.get("items"), list):
+            mp["items"] = [
+                {**dict(it), "t0": min(max(0.0, rmap(float(it["t0"]))), max(0.0, new_total - 0.1))}
+                for it in mp["items"]
+                if isinstance(it, dict) and "t0" in it
+            ]
+        out["memory_points"] = mp
+
     # Remap qa.preview_picks
     if isinstance(plan.get("qa"), dict):
         qa_copy = dict(plan["qa"])

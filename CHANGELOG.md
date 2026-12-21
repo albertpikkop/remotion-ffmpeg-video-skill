@@ -2,6 +2,15 @@
 
 ## Unreleased
 
+- `engine/raw_to_reel.py` persistent building `memory_points` and `caption_scale`:
+  - Adds reusable `memory_points` plan option (1 to 5 concise spoken bullet points that appear as
+    spoken and stay visible until the end card, calm non-bouncy entrance, newest point highlighted
+    and earlier points gently dimmed) in `schema.py`, `audio_cuts.py` (automatic timeline remap
+    when `pause_tightening` is enabled), `spine.py`, `types.ts`, and `Reel.tsx`.
+  - Supports `layout: "top_band"` (clean brand band at top holding logo and building list while
+    reframing speaker footage cleanly below via `band_height` and `video_shift_y`) and
+    `layout: "side_stack"`, plus optional `caption_scale` (`0.65..1.15`). Expands unit suite to
+    30 passing tests.
 - `engine/raw_to_reel.py` corner brand logo, end-card / lower-pill CTA modes, and end-tail QA bounds:
   - Adds first-class `brand_logo` plan option (`enabled`, `path`, `position: "top_left" | "top_right"`,
     `width: 60..420`, `top: 80..260`, `margin_x`, `opacity`, `border_radius`) in `schema.py`, `spine.py`,

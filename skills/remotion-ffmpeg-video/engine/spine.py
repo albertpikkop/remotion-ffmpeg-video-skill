@@ -596,6 +596,31 @@ def build_and_render(
         if end_cta_props["mode"] == "end_card":
             end_card_start_s = float(end_cta_props["start_s"])
 
+    memory_points_props: dict[str, Any] | None = None
+    mp_cfg = effective_plan.get("memory_points")
+    if isinstance(mp_cfg, dict) and mp_cfg.get("enabled", False):
+        mp_layout = str(mp_cfg.get("layout", "top_band"))
+        memory_points_props = {
+            "enabled": True,
+            "layout": mp_layout,
+            "bandHeight": int(mp_cfg.get("band_height", 468)),
+            "videoShiftY": int(mp_cfg.get("video_shift_y", 280)),
+            "top": int(mp_cfg.get("top", 90 if mp_layout == "top_band" else 220)),
+            "side": str(mp_cfg.get("side", "left")),
+            "width": int(mp_cfg.get("width", 360)),
+            "marginX": int(mp_cfg.get("margin_x", 44)),
+            "rightSafeMargin": int(mp_cfg.get("right_safe_margin", 140)),
+            "fontSize": int(mp_cfg.get("font_size", 35 if mp_layout == "top_band" else 28)),
+            "mutedOpacity": float(mp_cfg.get("muted_opacity", 0.58)),
+            "bgColor": str(mp_cfg.get("bg_color", "#FAF1E4")),
+            "textColor": str(mp_cfg.get("text_color", "#0E1014")),
+            "accentColor": str(mp_cfg.get("accent_color", "#E78B2F")),
+            "items": [
+                {"t0": float(it["t0"]), "text": str(it["text"])}
+                for it in (mp_cfg.get("items") or [])
+            ],
+        }
+
     # Save timeline_map.json
     timeline_map = {
         **timeline,
@@ -603,6 +628,8 @@ def build_and_render(
         "source": src_info,
         "overlay_mode": effective_plan.get("overlay_mode", "standard"),
         "brand_logo_enabled": brand_logo_props is not None,
+        "memory_points_enabled": memory_points_props is not None,
+        "memory_points_layout": memory_points_props["layout"] if memory_points_props else None,
         "end_card_start_s": end_card_start_s,
         "privacy_blur_enabled": use_pblur,
         "audio_crossfade_ms": round(xfade_samples / (sr_audio / 1000.0), 2),
@@ -621,7 +648,9 @@ def build_and_render(
         "spineFile": "spine.mp4",
         "overlayMode": effective_plan.get("overlay_mode", "standard"),
         "brandLogo": brand_logo_props,
+        "memoryPoints": memory_points_props,
         "captionY": int(effective_plan.get("caption_y", 1255)),
+        "captionScale": float(effective_plan.get("caption_scale", 1.0)),
         "faceTrack": effective_plan.get("face_track") or [[0.0, width / 2.0, height * 0.44]],
         "shots": shots_for_props,
         "factCards": effective_plan.get("fact_cards") or [],

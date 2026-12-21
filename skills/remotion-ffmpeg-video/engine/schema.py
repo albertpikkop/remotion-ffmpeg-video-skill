@@ -39,12 +39,18 @@ VALID_END_CTA_MODES = {
     "end_card",
 }
 
+VALID_MEMORY_POINT_LAYOUTS = {
+    "top_band",
+    "side_stack",
+}
+
 SAFE_CARD_TOP_MIN = 280
 SAFE_CARD_TOP_MAX = 470
 SAFE_LETTERBOX_CARD_TOP_MIN = 1018
 SAFE_LETTERBOX_CARD_TOP_MAX = 1120
 SAFE_CAPTION_Y_MIN = 1230
 SAFE_CAPTION_Y_MAX = 1420
+SAFE_TOP_BAND_CAPTION_Y_MAX = 1520
 SAFE_LOWER_CTA_TOP_MIN = 1230
 SAFE_LOWER_CTA_TOP_MAX = 1460
 SAFE_LOGO_TOP_MIN = 80
@@ -249,11 +255,22 @@ def validate_plan(
             f"overlay_mode='{overlay_mode}' invalid; valid: {sorted(VALID_OVERLAY_MODES)}."
         )
 
+    mp_early = plan.get("memory_points")
+    has_top_band_mp = bool(
+        isinstance(mp_early, dict)
+        and mp_early.get("enabled", False)
+        and str(mp_early.get("layout", "top_band")) == "top_band"
+    )
+    cap_y_max = SAFE_TOP_BAND_CAPTION_Y_MAX if has_top_band_mp else SAFE_CAPTION_Y_MAX
     caption_y = int(plan.get("caption_y", 1255))
-    if not (SAFE_CAPTION_Y_MIN <= caption_y <= SAFE_CAPTION_Y_MAX):
+    if not (SAFE_CAPTION_Y_MIN <= caption_y <= cap_y_max):
         errors.append(
-            f"caption_y={caption_y} is outside safe zone [{SAFE_CAPTION_Y_MIN}..{SAFE_CAPTION_Y_MAX}]."
+            f"caption_y={caption_y} is outside safe zone [{SAFE_CAPTION_Y_MIN}..{cap_y_max}]."
         )
+    if plan.get("caption_scale") is not None:
+        cs = float(plan["caption_scale"])
+        if not (0.65 <= cs <= 1.15):
+            errors.append(f"caption_scale={cs} must be within [0.65..1.15].")
 
     # 2. Source
     source = plan.get("source")
@@ -576,6 +593,67 @@ def validate_plan(
         if not (0.2 <= lop <= 1.0):
             errors.append(f"brand_logo.opacity={lop} must be within [0.2..1.0].")
 
+    # 8a2. Memory points (persistent building bullet list that stays on screen until end card)
+    memory_points = plan.get("memory_points")
+    mp_items_valid: list[dict[str, Any]] = []
+    if isinstance(memory_points, dict) and memory_points.get("enabled", False):
+        mp_layout = str(memory_points.get("layout", "top_band"))
+        if mp_layout not in VALID_MEMORY_POINT_LAYOUTS:
+            errors.append(
+                f"memory_points.layout='{mp_layout}' invalid; valid: {sorted(VALID_MEMORY_POINT_LAYOUTS)}."
+            )
+        raw_items = memory_points.get("items")
+        if not isinstance(raw_items, list) or not (1 <= len(raw_items) <= 5):
+            errors.append("memory_points.items must be a list of 1 to 5 bullet points.")
+        else:
+            prev_t = -1.0
+            end_card_st = (
+                float(end_cta["start_s"])
+                if isinstance(end_cta, dict) and end_cta.get("enabled", True) and str(end_cta.get("mode", "top_card")) == "end_card"
+                else None
+            )
+            for i, it in enumerate(raw_items):
+                if not isinstance(it, dict):
+                    errors.append(f"memory_points.items[{i}] must be an object.")
+                    continue
+                t0 = float(it.get("t0", -1))
+                txt = str(it.get("text", "")).strip()
+                if t0 < 0 or t0 >= total_s:
+                    errors.append(f"memory_points.items[{i}].t0 ({t0}) must be within [0, {total_s}).")
+                if t0 < prev_t - 1e-4:
+                    errors.append(f"memory_points.items[{i}].t0 ({t0}) is out of order (prev={prev_t}).")
+                if end_card_st is not None and t0 >= end_card_st - 0.05:
+                    errors.append(
+                        f"memory_points.items[{i}].t0 ({t0}) must appear before end_cta end_card start_s ({end_card_st})."
+                    )
+                if not txt:
+                    errors.append(f"memory_points.items[{i}].text must be non-empty.")
+                prev_t = t0
+                mp_items_valid.append(it)
+        if mp_layout == "top_band":
+            bh = int(memory_points.get("band_height", 468))
+            if not (320 <= bh <= 700):
+                errors.append(f"memory_points.band_height={bh} must be within [320..700].")
+            vsy = int(memory_points.get("video_shift_y", 280))
+            if not (0 <= vsy <= 520):
+                errors.append(f"memory_points.video_shift_y={vsy} must be within [0..520].")
+            mtop = int(memory_points.get("top", 90))
+            if not (60 <= mtop <= 220):
+                errors.append(f"memory_points.top={mtop} must be within [60..220].")
+        elif mp_layout == "side_stack":
+            side = str(memory_points.get("side", "left"))
+            if side not in ("left", "right"):
+                errors.append(f"memory_points.side='{side}' invalid; expected 'left' or 'right'.")
+            sw = int(memory_points.get("width", 360))
+            if not (220 <= sw <= 500):
+                errors.append(f"memory_points.width={sw} must be within [220..500].")
+        mfs = int(memory_points.get("font_size", 35 if mp_layout == "top_band" else 28))
+        if not (20 <= mfs <= 48):
+            errors.append(f"memory_points.font_size={mfs} must be within [20..48].")
+        mop = float(memory_points.get("muted_opacity", 0.58))
+        if not (0.25 <= mop <= 0.95):
+            errors.append(f"memory_points.muted_opacity={mop} must be within [0.25..0.95].")
+
     # 8b. QA thresholds
     qa_cfg = plan.get("qa") or {}
     if isinstance(qa_cfg, dict):
@@ -627,6 +705,8 @@ def validate_plan(
     if isinstance(end_cta, dict) and end_cta.get("enabled", True):
         for k in ("badge", "title", "sub", "url", "phone", "handle"):
             texts_to_check.append((f"end_cta.{k}", str(end_cta.get(k, ""))))
+    for i, it in enumerate(mp_items_valid):
+        texts_to_check.append((f"memory_points.items[{i}].text", str(it.get("text", ""))))
 
     errors.extend(find_banned_hits(texts_to_check, banned))
 
@@ -648,6 +728,13 @@ def validate_plan(
             "caption_count": len(captions),
             "overlay_mode": overlay_mode,
             "brand_logo_enabled": bool(isinstance(brand_logo, dict) and brand_logo.get("enabled")),
+            "memory_points_enabled": bool(isinstance(memory_points, dict) and memory_points.get("enabled")),
+            "memory_points_layout": (
+                str(memory_points.get("layout", "top_band"))
+                if isinstance(memory_points, dict) and memory_points.get("enabled")
+                else None
+            ),
+            "memory_points_count": len(mp_items_valid),
             "end_cta_mode": (
                 str(end_cta.get("mode", "top_card"))
                 if isinstance(end_cta, dict) and end_cta.get("enabled", True)
