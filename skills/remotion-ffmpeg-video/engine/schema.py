@@ -23,12 +23,17 @@ BROLL_ONE_CLIP_KINDS = {
     "broll_full",
 }
 
+VALID_OVERLAY_MODES = {
+    "standard",
+    "clean_talking_head",
+}
+
 SAFE_CARD_TOP_MIN = 280
 SAFE_CARD_TOP_MAX = 470
 SAFE_LETTERBOX_CARD_TOP_MIN = 1018
 SAFE_LETTERBOX_CARD_TOP_MAX = 1120
 SAFE_CAPTION_Y_MIN = 1230
-SAFE_CAPTION_Y_MAX = 1360
+SAFE_CAPTION_Y_MAX = 1420
 
 SLUG_RE = re.compile(r"\A[a-zA-Z0-9][a-zA-Z0-9._-]*\Z")
 CROP_EXPR_RE = re.compile(r"\A[0-9a-zA-Z_+\-*/()., \t]+\Z")
@@ -163,6 +168,20 @@ def map_timeline_to_source(t_out: float, timeline: dict[str, Any]) -> float:
     return 0.0
 
 
+def map_source_to_timeline(t_src: float, timeline: dict[str, Any]) -> float:
+    """Map a source A-roll timestamp (seconds) forward onto an output spine timestamp."""
+    pieces = timeline.get("pieces") or []
+    if not pieces:
+        return 0.0
+    for idx, p in enumerate(pieces):
+        if t_src < p["src_start"] - 1e-4:
+            return 0.0 if idx == 0 else float(pieces[idx - 1]["out_end"])
+        if t_src <= p["src_end"] + 1e-4:
+            delta = max(0.0, min(p["src_end"] - p["src_start"], t_src - p["src_start"]))
+            return float(p["out_start"]) + delta
+    return float(pieces[-1]["out_end"])
+
+
 def find_banned_hits(texts: list[tuple[str, str]], banned_terms: list[str]) -> list[str]:
     """Return list of human-readable violations where banned_terms appear in (label, text)."""
     hits: list[str] = []
@@ -207,6 +226,12 @@ def validate_plan(
     if width <= 0 or height <= 0 or width % 2 != 0 or height % 2 != 0:
         errors.append(f"Invalid canvas size {width}x{height}; must be positive even integers.")
 
+    overlay_mode = str(plan.get("overlay_mode", "standard"))
+    if overlay_mode not in VALID_OVERLAY_MODES:
+        errors.append(
+            f"overlay_mode='{overlay_mode}' invalid; valid: {sorted(VALID_OVERLAY_MODES)}."
+        )
+
     caption_y = int(plan.get("caption_y", 1255))
     if not (SAFE_CAPTION_Y_MIN <= caption_y <= SAFE_CAPTION_Y_MAX):
         errors.append(
@@ -217,10 +242,27 @@ def validate_plan(
     source = plan.get("source")
     if not isinstance(source, dict) or not source.get("path"):
         errors.append("Missing required 'source.path'.")
-    elif check_files:
-        src_path = resolve_asset_path(str(source["path"]), plan_dir, assets_dir)
-        if not src_path.is_file():
-            errors.append(f"Source file not found: {src_path}")
+    else:
+        if check_files:
+            src_path = resolve_asset_path(str(source["path"]), plan_dir, assets_dir)
+            if not src_path.is_file():
+                errors.append(f"Source file not found: {src_path}")
+        ap = source.get("audio_polish")
+        if isinstance(ap, dict) and ap.get("crossfade_ms") is not None:
+            xf = float(ap["crossfade_ms"])
+            if not (0.0 <= xf <= 60.0):
+                errors.append(f"source.audio_polish.crossfade_ms={xf} must be within [0..60].")
+        pt = source.get("pause_tightening") or plan.get("pause_tightening")
+        if isinstance(pt, dict):
+            tail_ms = float(pt.get("target_tail_ms", 150))
+            lead_ms = float(pt.get("target_lead_ms", 70))
+            max_int_ms = float(pt.get("max_internal_silence_ms", 300))
+            if not (40.0 <= tail_ms <= 300.0):
+                errors.append(f"pause_tightening.target_tail_ms={tail_ms} must be within [40..300].")
+            if not (20.0 <= lead_ms <= 250.0):
+                errors.append(f"pause_tightening.target_lead_ms={lead_ms} must be within [20..250].")
+            if not (180.0 <= max_int_ms <= 2000.0):
+                errors.append(f"pause_tightening.max_internal_silence_ms={max_int_ms} must be within [180..2000].")
 
     # 3. Pieces
     pieces = plan.get("pieces")
@@ -389,6 +431,12 @@ def validate_plan(
             errors.append(f"fact_cards[{i}] missing non-empty 'headline'.")
 
         top = int(c.get("top", 282))
+        if overlay_mode == "clean_talking_head" and top < 1000:
+            errors.append(
+                f"fact_cards[{i}].top={top} is forbidden in overlay_mode='clean_talking_head' "
+                "(no top-strip cards over the speaker's head)."
+            )
+            continue
         in_letterbox = any(t0 >= lt0 - 0.05 and t1 <= lt1 + 0.05 for lt0, lt1 in letterbox_windows)
         if SAFE_CARD_TOP_MIN <= top <= SAFE_CARD_TOP_MAX:
             pass
@@ -426,10 +474,28 @@ def validate_plan(
         if st < 0 or st >= total_s:
             errors.append(f"end_cta.start_s ({st}) must be within [0, {total_s}).")
         cta_top = int(end_cta.get("top", 282))
-        if not (SAFE_CARD_TOP_MIN <= cta_top <= SAFE_CARD_TOP_MAX):
+        if overlay_mode == "clean_talking_head" and cta_top < 1000:
+            errors.append(
+                f"end_cta.top={cta_top} is forbidden in overlay_mode='clean_talking_head' "
+                "(no top-strip CTA over the speaker's head)."
+            )
+        elif not (SAFE_CARD_TOP_MIN <= cta_top <= SAFE_CARD_TOP_MAX):
             errors.append(f"end_cta.top={cta_top} outside safe strip [{SAFE_CARD_TOP_MIN}..{SAFE_CARD_TOP_MAX}].")
         if not str(end_cta.get("title", "")).strip():
             errors.append("end_cta.title must be non-empty when enabled.")
+
+    # 8b. QA thresholds
+    qa_cfg = plan.get("qa") or {}
+    if isinstance(qa_cfg, dict):
+        min_gap = int(qa_cfg.get("min_cut_gap_ms", 150))
+        if qa_cfg.get("max_cut_gap_ms") is not None:
+            max_gap = int(qa_cfg["max_cut_gap_ms"])
+            if max_gap < min_gap or max_gap > 2000:
+                errors.append(f"qa.max_cut_gap_ms={max_gap} must be within [{min_gap}..2000].")
+        if qa_cfg.get("max_silence_ms") is not None:
+            max_sil = int(qa_cfg["max_silence_ms"])
+            if max_sil < min_gap or max_sil > 2000:
+                errors.append(f"qa.max_silence_ms={max_sil} must be within [{min_gap}..2000].")
 
     # 9. Privacy blur
     pblur = plan.get("privacy_blur")
@@ -482,6 +548,12 @@ def validate_plan(
             "shot_count": len(shots or []),
             "fact_card_count": len(fact_cards),
             "caption_count": len(captions),
+            "overlay_mode": overlay_mode,
+            "pause_tightening_enabled": bool(
+                isinstance(source, dict)
+                and isinstance(source.get("pause_tightening") or plan.get("pause_tightening"), dict)
+                and (source.get("pause_tightening") or plan.get("pause_tightening")).get("enabled")
+            ),
             "privacy_blur_enabled": bool(isinstance(pblur, dict) and pblur.get("enabled")),
             "banned_terms": banned,
         },

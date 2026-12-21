@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import math
 import os
 import re
 import shutil
@@ -15,6 +16,7 @@ from typing import Any
 import numpy as np
 from PIL import Image, ImageDraw, ImageFont
 
+from audio_cuts import detect_speech_mask, find_silences_between_speech
 from schema import get_banned_terms
 
 ENGINE_DIR = Path(__file__).resolve().parent
@@ -69,8 +71,14 @@ def evaluate_cut_gaps(
     dur_s: float,
     min_cut_gap_ms: int = 150,
     min_end_hold_s: float = 0.5,
+    max_cut_gap_ms: int | None = 350,
+    max_silence_ms: int | None = 350,
+    min_acoustic_pre_ms: int = 40,
+    min_acoustic_post_ms: int = 20,
 ) -> dict[str, Any]:
-    """Pure, unit-testable cut-gap + acoustic tail + end-hold evaluator."""
+    """Pure, unit-testable cut-gap + dead-air ceiling + global silence + end-hold evaluator."""
+    speech_mask, core_db, edge_db = detect_speech_mask(rms_db, floor_db, frame_ms=10)
+
     def wmax(a: float, b: float) -> float:
         if len(rms_db) == 0:
             return floor_db
@@ -79,13 +87,22 @@ def evaluate_cut_gaps(
         return float(np.max(rms_db[i0:i1]))
 
     def acoustic_last_speech(before_t: float) -> float:
-        if len(rms_db) == 0:
+        if len(speech_mask) == 0:
             return 0.0
-        # Start strictly before the cut timestamp so post-cut audio never leaks into pre-cut gap
-        idx = min(len(rms_db) - 1, max(0, int(before_t * 100) - 1))
-        while idx > 0 and rms_db[idx] < floor_db + 9.0:
+        idx = min(len(speech_mask) - 1, max(0, int(round(before_t * 100)) - 1))
+        while idx >= 0 and not speech_mask[idx]:
             idx -= 1
-        return idx / 100.0
+        if idx < 0:
+            return 0.0
+        return min(before_t, (idx + 1) / 100.0)
+
+    def acoustic_next_speech(after_t: float) -> float:
+        if len(speech_mask) == 0:
+            return after_t
+        idx = min(len(speech_mask), max(0, int(round(after_t * 100))))
+        while idx < len(speech_mask) and not speech_mask[idx]:
+            idx += 1
+        return min(dur_s, idx / 100.0)
 
     cuts_rep: list[dict[str, Any]] = []
     for i, c in enumerate(cut_times_s, 1):
@@ -96,13 +113,23 @@ def evaluate_cut_gaps(
         nw = after[0] if after else None
 
         ac_end = acoustic_last_speech(c)
-        ac_gap_ms = int(round((c - ac_end) * 1000))
+        ac_pre_gap_ms = max(0, int(round((c - ac_end) * 1000)))
+        ac_next = acoustic_next_speech(c)
+        ac_post_gap_ms = max(0, int(round((ac_next - c) * 1000)))
+        ac_total_gap_ms = ac_pre_gap_ms + ac_post_gap_ms
+
         tail_db = float(round(wmax(c - 0.06, c) - floor_db, 1))
         head_db = float(round(wmax(c, c + 0.03) - floor_db, 1))
 
         gap_ms = int(round((c - float(lw["e"])) * 1000)) if lw else None
         post_ms = int(round((max(c, float(nw["s"])) - c) * 1000)) if nw else None
-        passed = bool(gap_ms is not None and gap_ms >= min_cut_gap_ms)
+
+        clipped_out = (gap_ms is None or gap_ms < min_cut_gap_ms) or (ac_pre_gap_ms < min_acoustic_pre_ms)
+        clipped_in = (ac_post_gap_ms < min_acoustic_post_ms) and (head_db > 15.0)
+        clipped = bool(clipped_out or clipped_in)
+        dead_air_excess = bool(max_cut_gap_ms is not None and ac_total_gap_ms > max_cut_gap_ms)
+        passed = bool((not clipped) and (not dead_air_excess))
+
         cuts_rep.append({
             "cut": i,
             "cut_time_s": float(c),
@@ -110,14 +137,38 @@ def evaluate_cut_gaps(
             "last_word_end_s": float(lw["e"]) if lw else None,
             "whisper_gap_ms": gap_ms,
             "acoustic_end_s": round(ac_end, 3),
-            "acoustic_gap_ms": ac_gap_ms,
+            "acoustic_gap_ms": ac_pre_gap_ms,
+            "acoustic_pre_gap_ms": ac_pre_gap_ms,
+            "acoustic_next_start_s": round(ac_next, 3),
+            "acoustic_post_gap_ms": ac_post_gap_ms,
+            "acoustic_total_gap_ms": ac_total_gap_ms,
             "next_word": nw["w"] if nw else "",
             "next_word_start_s": float(nw["s"]) if nw else None,
             "post_cut_gap_ms": post_ms,
             "tail_above_floor_db": tail_db,
             "head_above_floor_db": head_db,
+            "clipped": clipped,
+            "dead_air_excess": dead_air_excess,
             "pass": passed,
         })
+
+    # Global silence scan anywhere between first and last speech (catches intra-piece gaps too)
+    all_silences = find_silences_between_speech(
+        rms_db=rms_db,
+        floor_db=floor_db,
+        frame_ms=10,
+        min_silence_ms=100,
+        speech_mask=speech_mask,
+    )
+    longest_sil = max(all_silences, key=lambda s: s["duration_ms"]) if all_silences else None
+    longest_silence_ms = int(longest_sil["duration_ms"]) if longest_sil else 0
+    longest_silence_window_s = (
+        [longest_sil["start_s"], longest_sil["end_s"]] if longest_sil else None
+    )
+    silences_over_max = [
+        s for s in all_silences if max_silence_ms is not None and s["duration_ms"] > max_silence_ms
+    ]
+    all_silences_pass = len(silences_over_max) == 0
 
     last_w = words[-1] if words else {"w": "", "e": 0.0}
     end_ac = acoustic_last_speech(dur_s)
@@ -127,13 +178,50 @@ def evaluate_cut_gaps(
 
     return {
         "cuts": cuts_rep,
+        "all_cuts_no_clip": all(not c["clipped"] for c in cuts_rep),
+        "all_cuts_no_dead_air": all(not c["dead_air_excess"] for c in cuts_rep),
         "all_cuts_pass": all(c["pass"] for c in cuts_rep),
+        "longest_silence_ms": longest_silence_ms,
+        "longest_silence_window_s": longest_silence_window_s,
+        "silences_over_max": silences_over_max,
+        "all_silences_pass": all_silences_pass,
+        "speech_core_thresh_dbfs": core_db,
+        "speech_edge_thresh_dbfs": edge_db,
         "final_word": last_w["w"],
         "final_word_end_s": float(last_w["e"]),
         "end_tail_whisper_s": end_tail_whisper_s,
         "end_tail_acoustic_s": end_tail_acoustic_s,
         "end_hold_pass": end_hold_pass,
     }
+
+
+def filter_hallucinated_silence_words(
+    words: list[dict[str, Any]],
+    rms_db: np.ndarray,
+    floor_db: float,
+    frame_ms: int = 10,
+) -> list[dict[str, Any]]:
+    """Drop Whisper silence hallucinations whose timestamp span contains no real acoustic speech."""
+    if not words or len(rms_db) == 0:
+        return list(words)
+    speech_mask, _, _ = detect_speech_mask(rms_db, floor_db, frame_ms=frame_ms)
+    sec_per_step = frame_ms / 1000.0
+    n = len(speech_mask)
+    kept: list[dict[str, Any]] = []
+    for w in words:
+        s = float(w["s"])
+        e = float(w["e"])
+        i0 = max(0, min(n - 1, int(math.floor(s / sec_per_step))))
+        i1 = max(i0 + 1, min(n, int(math.ceil(e / sec_per_step))))
+        span = speech_mask[i0:i1]
+        if len(span) == 0:
+            continue
+        speech_frac = float(np.mean(span))
+        # Real words have active speech over a meaningful share of their span;
+        # trailing hallucinations stretched across silent room tone have near-zero speech.
+        if speech_frac >= 0.20 or (e - s <= 0.15 and bool(np.any(span))):
+            kept.append(w)
+    return kept
 
 
 def check_banned_terms_text(full_text: str, banned_terms: list[str]) -> dict[str, int]:
@@ -310,6 +398,8 @@ def run_qa(
     exp_w = int(plan.get("width", 1080))
     exp_h = int(plan.get("height", 1920))
     min_cut_gap_ms = int(qa_cfg.get("min_cut_gap_ms", 150))
+    max_cut_gap_ms = int(qa_cfg["max_cut_gap_ms"]) if qa_cfg.get("max_cut_gap_ms") is not None else 350
+    max_silence_ms = int(qa_cfg["max_silence_ms"]) if qa_cfg.get("max_silence_ms") is not None else max_cut_gap_ms
     min_end_hold_s = float(qa_cfg.get("min_end_hold_s", 0.5))
     whisper_prompt = str(qa_cfg.get("whisper_prompt", ""))
     language = str(qa_cfg.get("language", "en"))
@@ -360,8 +450,8 @@ def run_qa(
         str(wav_16k),
         language=language,
         word_timestamps=True,
-        beam_size=1,
-        vad_filter=True,
+        beam_size=2,
+        vad_filter=False,
         condition_on_previous_text=False,
         initial_prompt=whisper_prompt or None,
     )
@@ -377,6 +467,7 @@ def run_qa(
     n = len(x) // 160
     rms_db = 20.0 * np.log10(np.sqrt(np.mean(x[: n * 160].reshape(n, 160) ** 2, axis=1)) + 1e-9)
     floor_db = float(np.percentile(rms_db, 10))
+    words = filter_hallucinated_silence_words(words, rms_db, floor_db, frame_ms=10)
 
     cut_eval = evaluate_cut_gaps(
         cut_times_s=tmap.get("cut_times_s") or [],
@@ -386,6 +477,8 @@ def run_qa(
         dur_s=dur_v,
         min_cut_gap_ms=min_cut_gap_ms,
         min_end_hold_s=min_end_hold_s,
+        max_cut_gap_ms=max_cut_gap_ms,
+        max_silence_ms=max_silence_ms,
     )
 
     full_text = " ".join(w["w"] for w in words)
@@ -426,7 +519,9 @@ def run_qa(
     loudness_ok = (-16.0 <= lufs <= -12.5) and (true_peak < -1.0)
     black_ok = len(black_hits) == 0
     freeze_ok = len(freeze_hits) == 0
-    cuts_ok = cut_eval["all_cuts_pass"]
+    cuts_no_clip_ok = cut_eval["all_cuts_no_clip"]
+    cuts_dead_air_ok = cut_eval["all_cuts_no_dead_air"]
+    silences_ok = cut_eval["all_silences_pass"]
     end_hold_ok = cut_eval["end_hold_pass"]
     banned_ok = all(cnt == 0 for cnt in banned_counts.values())
 
@@ -435,7 +530,9 @@ def run_qa(
         "loudness_lufs_and_true_peak": "PASS" if loudness_ok else "FAIL",
         "blackdetect_zero": "PASS" if black_ok else "FAIL",
         "freezedetect_zero": "PASS" if freeze_ok else "FAIL",
-        "whisper_cut_gaps_ge_min_ms": "PASS" if cuts_ok else "FAIL",
+        "whisper_cut_gaps_ge_min_ms": "PASS" if cuts_no_clip_ok else "FAIL",
+        "cut_dead_air_le_max_ms": "PASS" if cuts_dead_air_ok else "FAIL",
+        "internal_silences_le_max_ms": "PASS" if silences_ok else "FAIL",
         "whisper_end_hold_ge_min_s": "PASS" if end_hold_ok else "FAIL",
         "banned_terms_zero": "PASS" if banned_ok else "FAIL",
     }
@@ -488,6 +585,8 @@ def run_qa(
         "freezedetect_hits": freeze_hits,
         "floor_dbfs": round(floor_db, 1),
         "min_cut_gap_ms": min_cut_gap_ms,
+        "max_cut_gap_ms": max_cut_gap_ms,
+        "max_silence_ms": max_silence_ms,
         "min_end_hold_s": min_end_hold_s,
         **cut_eval,
         "banned_term_counts": banned_counts,

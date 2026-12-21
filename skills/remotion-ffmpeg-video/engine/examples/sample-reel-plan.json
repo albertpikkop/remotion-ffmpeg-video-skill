@@ -4,6 +4,7 @@
   "fps": 30,
   "width": 1080,
   "height": 1920,
+  "overlay_mode": "standard",
   "caption_y": 1255,
   "source": {
     "path": "raw-speaker.mov",
@@ -15,9 +16,16 @@
     },
     "audio_polish": {
       "enabled": true,
+      "crossfade_ms": 20,
       "target_lufs": -14.0,
       "true_peak_db": -1.5,
       "lra": 9.0
+    },
+    "pause_tightening": {
+      "enabled": true,
+      "target_tail_ms": 150,
+      "target_lead_ms": 70,
+      "max_internal_silence_ms": 300
     },
     "room_tone_window": [18.10, 18.35]
   },
@@ -83,6 +91,8 @@
     "language": "en",
     "whisper_prompt": "Pour-over coffee, paper filter, medium-fine grind, extraction, circular pour, Northside Roasters.",
     "min_cut_gap_ms": 150,
+    "max_cut_gap_ms": 350,
+    "max_silence_ms": 350,
     "min_end_hold_s": 0.5,
     "preview_picks": [
       [0.5, "Opening Hook (Speaker on Camera)"],

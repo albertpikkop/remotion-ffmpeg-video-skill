@@ -9,10 +9,10 @@ locked `engine/template/`; see [`engine/README.md`](../engine/README.md)):
 
 - **2 tiny AI turns, zero custom code per reel:** Turn 1 runs `probe-transcribe`, writes one
   compact `edit-plan.json` (reference: `engine/examples/sample-reel-plan.json`), and validates it
-  in `< 1 s` with `validate-plan`. Turn 2 runs `render` (deterministic A-roll spine, optional
-  macOS Apple Vision privacy blur, B-roll prep, locked Remotion template, bt709 mux, 7-gate
-  automated QA, and `chmod 444` freeze) and verifies `qa-report.json` + 1 single 6-frame preview
-  PNG.
+  in `< 1 s` with `validate-plan`. Turn 2 runs `render` (deterministic A-roll spine with waveform
+  pause tightening and equal-power crossfade, optional macOS Apple Vision privacy blur, B-roll
+  prep, locked Remotion template, bt709 mux, 9-gate automated QA, and `chmod 444` freeze) and
+  verifies `qa-report.json` + 1 single 6-frame preview PNG.
 - **Upgrade the shared engine, never fork per reel:** Any new effect or editing capability goes
   into `engine/raw_to_reel.py` and `engine/template/`, never one-off TSX or Python per reel.
 - **Learning reference:** `template/raw-to-reel` remains included for students inspecting the
@@ -28,9 +28,17 @@ locked `engine/template/`; see [`engine/README.md`](../engine/README.md)):
   it is.
 - **Captions on every word.** 2 to 4 words at a time, the word being said lit up, key words in
   the accent colour. Each caption stays until its words end.
-- **Plain fact cards.** Only facts you can prove: a place, a date, a number with its source.
-  Placed shot by shot, never over your eyes or mouth. A card high over the forehead is fine.
-- **A change every 2 to 3 s:** a cut, a punch-in or an effect.
+- **Plain fact cards (only when framing allows).** Only facts you can prove: a place, a date, a
+  number with its source. On a close-up talking-head reel, set `"overlay_mode": "clean_talking_head"`
+  so no cards sit over the speaker's head or forehead; keep face and head clear, and keep captions
+  low below the chin and never over the mouth.
+- **Natural camera movement.** Do not flip punch-in zoom on every line. Use subtle moves only
+  where the thought changes, clean grade, and voice at -14 LUFS.
+- **Clean cuts with no dead air.** Trim outgoing tails, incoming lead-ins, and long intra-piece
+  reading pauses from the real audio waveform (`source.pause_tightening.enabled: true`) and join
+  audio with a short centered equal-power crossfade (`crossfade_ms: 20`). Aim for a natural 160
+  to 260 ms beat; QA fails on any clipped word (`< 150 ms`) or dead air above `350 ms` at a cut
+  or anywhere inside speech.
 - **3 or 4 effects**, each 1.5 to 3 s, each where your words fit it:
   - **Raw vs edited:** a wipe from the ungraded raw take of the same words, in sync, into the
     finished frame, with the sides labelled "Raw" and "Edited".
@@ -52,11 +60,12 @@ locked `engine/template/`; see [`engine/README.md`](../engine/README.md)):
    word, and no piece starts mid-word. The last line has at least 0.5 s after it. Cut piece by
    piece (one FFmpeg per piece, the seek before the input), then join; never one filter graph
    that trims many pieces of one source.
-4. **Blur any private screen behind you.** A reel plays at 1:1 on a phone, so one screenshot can
-   read a chat, a link or a name on a monitor behind you. Make a person matte and blur every
-   screen wherever the matte says "not person": nothing readable at 1:1 or at 2x zoom, no halo,
-   no flicker; you, your hair and hands stay sharp. Never enlarge a screen area. If you cannot
-   cover it, crop it out.
+4. **Blur only private screens behind you.** Keep `privacy_blur.enabled: false` on clean
+   backgrounds. Only blur when a chat, link, phone number, or personal name is actually visible
+   on a monitor behind you: make a person matte and blur every private screen wherever the matte
+   says "not person" so nothing private is readable at 1:1 or 2x zoom, with no halo and no
+   flicker while you, your hair, and your hands stay sharp. Never enlarge a screen area. If you
+   cannot cover it, crop it out.
 5. **Text inside the safe area.** On 1080x1920, all text between y 270 and y 1248, so the app's
    own buttons and caption never cover it. Key content also inside the centre 1080x1350, for
    the 4:5 feed crop.

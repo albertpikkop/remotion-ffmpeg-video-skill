@@ -7,6 +7,14 @@ import subprocess
 from pathlib import Path
 from typing import Any
 
+from audio_cuts import (
+    compute_rms_db,
+    crossfade_pcm_segments,
+    extract_mono_f32,
+    extract_mono_segment_f32,
+    remap_plan_to_timeline,
+    tighten_pieces_from_waveform,
+)
 from privacy_blur import run_privacy_blur
 from remotion_env import prepare_remotion_workspace
 from schema import compute_timeline, is_valid_crop_coord, is_valid_slug, map_timeline_to_source, resolve_asset_path
@@ -240,8 +248,36 @@ def build_and_render(
     is_hdr = src_info["is_hdr"] if hdr_mode == "auto" else bool(hdr_mode)
     grade = src_cfg.get("color_grade") or {}
     audio_cfg = src_cfg.get("audio_polish") or {}
+    pt_cfg = src_cfg.get("pause_tightening") or plan.get("pause_tightening") or {}
 
-    timeline = compute_timeline(plan)
+    orig_timeline = compute_timeline(plan)
+    effective_plan = plan
+    pause_tightening_report: list[dict[str, Any]] = []
+    if isinstance(pt_cfg, dict) and pt_cfg.get("enabled", False):
+        src_16k = extract_mono_f32(raw_path, sample_rate=16000)
+        rms_db, floor_db = compute_rms_db(src_16k, sample_rate=16000, frame_ms=10)
+        tightened_pieces, pause_tightening_report = tighten_pieces_from_waveform(
+            pieces=plan["pieces"],
+            rms_db=rms_db,
+            floor_db=floor_db,
+            fps=fps,
+            config=pt_cfg,
+            source_duration_s=src_info["duration_s"],
+        )
+        tight_plan_tmp = dict(plan)
+        tight_plan_tmp["pieces"] = tightened_pieces
+        timeline = compute_timeline(tight_plan_tmp)
+        effective_plan = remap_plan_to_timeline(plan, orig_timeline, timeline, tightened_pieces)
+        saved_s = round(orig_timeline["total_seconds"] - timeline["total_seconds"], 3)
+        splits = sum(len(r.get("internal_pauses_split") or []) for r in pause_tightening_report)
+        print(
+            f"[pause-tighten] {len(plan['pieces'])} -> {len(tightened_pieces)} pieces "
+            f"({splits} internal pause splits, trimmed {saved_s:.3f}s dead air)",
+            flush=True,
+        )
+    else:
+        timeline = orig_timeline
+
     total_frames = timeline["total_frames"]
     total_s = timeline["total_seconds"]
     end_hold_frames = timeline["end_hold_frames"]
@@ -253,17 +289,27 @@ def build_and_render(
         flush=True,
     )
 
+    import numpy as np
+
+    sr_audio = 48000
+    xfade_ms = float(audio_cfg.get("crossfade_ms", 20.0))
+    xfade_samples = int(round(max(0.0, min(60.0, xfade_ms)) * (sr_audio / 1000.0)))
+    pre_h_samples = xfade_samples // 2
+    post_h_samples = xfade_samples - pre_h_samples
+    pre_h_s = pre_h_samples / float(sr_audio)
+    post_h_s = post_h_samples / float(sr_audio)
+
     vlist: list[str] = []
-    alist: list[str] = []
+    audio_segments: list[np.ndarray] = []
 
     seen_pids: set[str] = set()
-    for p in timeline["pieces"]:
+    num_pieces = len(timeline["pieces"])
+    for idx, p in enumerate(timeline["pieces"]):
         if not is_valid_slug(p["id"]) or p["id"] in seen_pids:
             raise ValueError(f"Invalid or duplicate piece id: {p['id']!r}")
         seen_pids.add(p["id"])
         dur = p["frames"] / fps
         vout = work / f"{p['id']}_v.mp4"
-        aout = work / f"{p['id']}_a.wav"
         vf = _build_aroll_vf(
             width=width,
             height=height,
@@ -298,22 +344,27 @@ def build_and_render(
             raise RuntimeError(f"Piece {p['id']} frame count mismatch: got {nf}, expected {p['frames']}")
         vlist.append(f"file '{vout.name}'")
 
-        fin = min(p["fade_in_s"], dur * 0.25)
-        fout = min(p["fade_out_s"], dur * 0.25)
-        run_cmd([
-            "ffmpeg", "-v", "error", "-y",
-            "-ss", f"{p['src_start']:.6f}",
-            "-to", f"{p['src_start'] + dur:.6f}",
-            "-i", str(raw_path),
-            "-map", "0:a:0", "-vn",
-            "-af", f"afade=t=in:st=0:d={fin:.4f},afade=t=out:st={max(0.0, dur - fout):.6f}:d={fout:.4f}",
-            "-ar", "48000", "-ac", "1", "-c:a", "pcm_s24le",
-            str(aout),
-        ])
-        alist.append(f"file '{aout.name}'")
+        # Extract audio with symmetric crossfade handles (0-sample A/V drift across joins)
+        has_prev = idx > 0
+        has_next = (idx < num_pieces - 1) or (end_hold_frames > 0)
+        seg_pre_s = pre_h_s if has_prev else 0.0
+        seg_post_s = post_h_s if has_next else 0.0
+        nom_samples = int(round(dur * sr_audio))
+        want_samples = nom_samples + (pre_h_samples if has_prev else 0) + (post_h_samples if has_next else 0)
+        seg_pcm = extract_mono_segment_f32(
+            raw_path,
+            start_s=p["src_start"] - seg_pre_s,
+            dur_s=want_samples / float(sr_audio),
+            sample_rate=sr_audio,
+        )
+        if len(seg_pcm) < want_samples:
+            seg_pcm = np.pad(seg_pcm, (0, want_samples - len(seg_pcm)))
+        else:
+            seg_pcm = seg_pcm[:want_samples]
+        audio_segments.append(seg_pcm)
         print(f"  piece {p['id']}: {p['src_start']:.3f}..{p['src_end']:.3f}s ({p['frames']}f)", flush=True)
 
-    # Room-tone end hold
+    # Room-tone end hold (with leading crossfade handle into final speech piece)
     if end_hold_frames > 0:
         rt_win = src_cfg.get("room_tone_window")
         if isinstance(rt_win, (list, tuple)) and len(rt_win) == 2 and float(rt_win[1]) > float(rt_win[0]):
@@ -322,9 +373,10 @@ def build_and_render(
             rt0, rt1 = _find_quiet_room_tone_window(raw_path, src_info["duration_s"])
             print(f"  auto room-tone window: {rt0:.3f}..{rt1:.3f}s", flush=True)
 
+        tail_with_handle = tail_dur + (pre_h_s if num_pieces > 0 else 0.0)
         seg_len = max(0.08, rt1 - rt0)
-        loop_samples = max(1024, int(round(seg_len * 48000)))
-        loop_count = max(2, int(tail_dur / seg_len) + 3)
+        loop_samples = max(1024, int(round(seg_len * sr_audio)))
+        loop_count = max(2, int(tail_with_handle / seg_len) + 3)
         fade_out_d = min(0.5, tail_dur * 0.6)
         tail_wav = work / "tail_a.wav"
         run_cmd([
@@ -332,13 +384,19 @@ def build_and_render(
             "-ss", f"{rt0:.4f}", "-to", f"{rt1:.4f}", "-i", str(raw_path),
             "-map", "0:a:0", "-vn",
             "-af", (
-                f"aloop=loop={loop_count}:size={loop_samples},atrim=0:{tail_dur:.6f},"
-                f"afade=t=in:st=0:d=0.04,afade=t=out:st={max(0.0, tail_dur - fade_out_d):.6f}:d={fade_out_d:.4f}"
+                f"aloop=loop={loop_count}:size={loop_samples},atrim=0:{tail_with_handle:.6f},"
+                f"afade=t=out:st={max(0.0, tail_with_handle - fade_out_d):.6f}:d={fade_out_d:.4f}"
             ),
-            "-ar", "48000", "-ac", "1", "-c:a", "pcm_s24le",
+            "-ar", str(sr_audio), "-ac", "1", "-c:a", "pcm_s24le",
             str(tail_wav),
         ])
-        alist.append(f"file '{tail_wav.name}'")
+        tail_want = int(round(tail_dur * sr_audio)) + (pre_h_samples if num_pieces > 0 else 0)
+        tail_pcm = extract_mono_f32(tail_wav, sample_rate=sr_audio)
+        if len(tail_pcm) < tail_want:
+            tail_pcm = np.pad(tail_pcm, (0, tail_want - len(tail_pcm)))
+        else:
+            tail_pcm = tail_pcm[:tail_want]
+        audio_segments.append(tail_pcm)
 
     # Concat video spine
     (work / "vlist.txt").write_text("\n".join(vlist) + "\n", encoding="utf-8")
@@ -377,16 +435,30 @@ def build_and_render(
             fps=fps,
         )
 
-    # Concat dry audio + voice polish + two-pass -14.0 LUFS loudnorm
-    (work / "alist.txt").write_text("\n".join(alist) + "\n", encoding="utf-8")
+    # Join dry audio with centered equal-power crossfades + voice polish + two-pass -14.0 LUFS loudnorm
+    joined_pcm = crossfade_pcm_segments(
+        audio_segments,
+        crossfade_samples=xfade_samples,
+        edge_fade_samples=int(round(0.010 * sr_audio)),
+    )
+    target_total_samples = int(round(total_s * sr_audio))
+    if len(joined_pcm) < target_total_samples:
+        joined_pcm = np.pad(joined_pcm, (0, target_total_samples - len(joined_pcm)))
+    else:
+        joined_pcm = joined_pcm[:target_total_samples]
+
     dry_wav = work / "dry_spine.wav"
-    run_cmd([
-        "ffmpeg", "-v", "error", "-y",
-        "-f", "concat", "-safe", "0", "-i", str(work / "alist.txt"),
-        "-af", f"apad=whole_dur={total_s:.6f},atrim=0:{total_s:.6f}",
-        "-ar", "48000", "-ac", "1", "-c:a", "pcm_s24le",
-        str(dry_wav),
-    ])
+    proc = subprocess.run(
+        [
+            "ffmpeg", "-v", "error", "-y",
+            "-f", "f32le", "-ar", str(sr_audio), "-ac", "1", "-i", "pipe:0",
+            "-c:a", "pcm_s24le", str(dry_wav),
+        ],
+        input=joined_pcm.astype(np.float32).tobytes(),
+        capture_output=True,
+    )
+    if proc.returncode != 0:
+        raise RuntimeError(f"Failed writing crossfaded dry_spine.wav:\n{proc.stderr.decode('utf-8', 'ignore')[-2000:]}")
 
     ch_wav = work / "ch_spine.wav"
     if audio_cfg.get("enabled", True):
@@ -448,7 +520,7 @@ def build_and_render(
 
     # Optional: auto-extract ungraded raw clip for any raw_vs_edited_wipe shot
     shots_for_props: list[dict[str, Any]] = []
-    for idx, s in enumerate(plan["shots"]):
+    for idx, s in enumerate(effective_plan["shots"]):
         sc = dict(s)
         if sc.get("kind") == "raw_vs_edited_wipe" and not sc.get("rawClip"):
             raw_clip_name = f"raw_wipe_{idx}"
@@ -484,7 +556,10 @@ def build_and_render(
         **timeline,
         "name": name,
         "source": src_info,
+        "overlay_mode": effective_plan.get("overlay_mode", "standard"),
         "privacy_blur_enabled": use_pblur,
+        "audio_crossfade_ms": round(xfade_samples / (sr_audio / 1000.0), 2),
+        "pause_tightening": pause_tightening_report,
         "audio": {"integrated_lufs": integrated_lufs, "true_peak_dbfs": true_peak_dbfs},
     }
     tmap_path = work / "timeline_map.json"
@@ -497,13 +572,14 @@ def build_and_render(
         "height": height,
         "durationInFrames": total_frames,
         "spineFile": "spine.mp4",
-        "captionY": int(plan.get("caption_y", 1255)),
-        "faceTrack": plan.get("face_track") or [[0.0, width / 2.0, height * 0.44]],
+        "overlayMode": effective_plan.get("overlay_mode", "standard"),
+        "captionY": int(effective_plan.get("caption_y", 1255)),
+        "faceTrack": effective_plan.get("face_track") or [[0.0, width / 2.0, height * 0.44]],
         "shots": shots_for_props,
-        "factCards": plan.get("fact_cards") or [],
-        "captions": plan.get("captions") or [],
-        "endCta": plan.get("end_cta") or None,
-        "theme": plan.get("theme") or None,
+        "factCards": effective_plan.get("fact_cards") or [],
+        "captions": effective_plan.get("captions") or [],
+        "endCta": effective_plan.get("end_cta") or None,
+        "theme": effective_plan.get("theme") or None,
     }
     props_path = work / "reel_props.json"
     props_path.write_text(json.dumps(reel_props, indent=2, ensure_ascii=False), encoding="utf-8")
@@ -549,4 +625,5 @@ def build_and_render(
         "timeline_map_path": tmap_path,
         "reel_props_path": props_path,
         "timeline_map": timeline_map,
+        "effective_plan": effective_plan,
     }

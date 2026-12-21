@@ -70,12 +70,15 @@ export type ThemeSpec = {
   dark?: string;
 };
 
+export type OverlayMode = 'standard' | 'clean_talking_head';
+
 export type ReelProps = {
   fps: number;
   width: number;
   height: number;
   durationInFrames: number;
   spineFile: string;
+  overlayMode?: OverlayMode;
   captionY: number;
   faceTrack: [number, number, number][];
   shots: ShotSpec[];

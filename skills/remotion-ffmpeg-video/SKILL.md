@@ -181,13 +181,24 @@ decision in one compact `edit-plan.json`.
   `RAW_TO_REEL_ALLOW_WHISPER_DOWNLOAD=1`.
 - **Never edit `engine/template/src/Reel.tsx` per reel.** All cuts, shots, cards, captions,
   privacy blur regions, banned terms, and CTAs live in `edit-plan.json`.
-- **Cut safety:** Always pick cut boundaries from `intake.json -> cut_candidates_ge_150ms`
-  (`safe_cut_s`) so every post-render Whisper cut gap is `>= 150 ms` and `end_hold_s >= 1.2`.
-- **Safe zones:** Keep `fact_cards[].top` inside `280..470` (or `1018..1120` during
-  `letterbox_3box`) and `caption_y` inside `1230..1360`.
-- **Client reel default:** Keep `raw_vs_edited_wipe` off for client reels unless a before/after
-  demo wipe is explicitly requested. Real footage only, never an empty or blurred filler box,
-  every private screen blurred behind the person matte (macOS Apple Vision via `matte.swift`).
+- **Cut safety and pause tightening:** Enable `source.pause_tightening` (`enabled: true`,
+  default `target_tail_ms: 150`, `target_lead_ms: 70`, `max_internal_silence_ms: 300`) so
+  outgoing tails, incoming lead-ins, and long intra-piece pauses (teleprompter reading gaps)
+  are trimmed and split from the real audio waveform, with a centered equal-power crossfade
+  (`crossfade_ms: 20`) for a natural 160 to 260 ms beat with zero clicks and zero A/V drift.
+  Post-render QA fails on any clipped word (`< 150 ms`) OR dead air above `350 ms` at a cut
+  or anywhere inside speech (`longest_silence_ms <= 350`), and requires `end_hold_s >= 1.2`.
+- **Safe zones and close-up talking heads:** For close-up talking-head reels, set
+  `"overlay_mode": "clean_talking_head"` so face and head stay completely clear (no top-strip
+  fact cards or top-strip CTA over the speaker's head) and keep captions low (`caption_y`
+  inside `1230..1420`, below the chin and never over the mouth). In `"standard"` mode, keep
+  `fact_cards[].top` inside `280..470` (or `1018..1120` during `letterbox_3box`).
+- **Natural framing and privacy blur:** Do not flip zoom/punch-in on every line; use subtle
+  camera moves only where the thought changes, clean grade, and voice at `-14 LUFS`. Set
+  `privacy_blur.enabled: false` unless private chats, names, numbers, or links actually appear
+  on a background screen. Keep `raw_vs_edited_wipe` off for client reels unless a before/after
+  demo wipe is explicitly requested. Real footage only, never AI images, doodles, fake phone
+  or chat screens, or empty/blurred filler boxes.
 - **Local render only:** Never upload, publish, schedule, or overwrite an existing frozen MP4.
 
 ### The 2-turn AI workflow
@@ -208,9 +219,9 @@ decision in one compact `edit-plan.json`.
 
 1. Run `render`:
    `python3 "<this skill's folder>/engine/raw_to_reel.py" render --plan "<workdir>/edit-plan.json" --assets-dir "<sources_dir>" --out "<workdir>" --concurrency 2 --freeze-dir "<frozen_dir>"`
-2. Read `<workdir>/qa-report.json` and confirm `"status": "PASS"` across all 7 automated gates
-   (ffprobe/bt709/faststart/sync/GPS, loudness, blackdetect, freezedetect, Whisper cut gaps, end
-   hold, banned terms).
+2. Read `<workdir>/qa-report.json` and confirm `"status": "PASS"` across all 9 automated gates
+   (ffprobe/bt709/faststart/sync/GPS, loudness, blackdetect, freezedetect, cut clip check, cut
+   dead air `<= 350 ms`, longest internal silence `<= 350 ms`, end hold, banned terms).
 3. View the single 6-frame preview PNG (`qa_report.preview_png`) to confirm framing, legibility,
    safe zones, and zero visual defects.
 

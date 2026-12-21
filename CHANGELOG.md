@@ -2,6 +2,21 @@
 
 ## Unreleased
 
+- `engine/raw_to_reel.py` clean cuts, natural talking-head layout, and dead-air QA:
+  - Adds `engine/audio_cuts.py` for SNR-adaptive waveform speech detection (ignoring detached
+    breath inhales while preserving soft word endings), automatic edge trimming and intra-piece
+    pause splitting (`source.pause_tightening`), monotonic timeline remapping of shots, captions,
+    cards, face track, and CTA, and centered equal-power audio crossfades (`crossfade_ms: 20`)
+    with zero clicks and zero A/V drift.
+  - Upgrades `engine/qa.py` to 9 gates: fails on both clipped words (`< 150 ms` pre-cut or
+    clipped onset) and dead air above `350 ms` at any cut (`cut_dead_air_le_max_ms`) or anywhere
+    inside speech (`internal_silences_le_max_ms`), and reports `longest_silence_ms` and its
+    window in `qa-report.json`.
+  - Adds `overlay_mode: "clean_talking_head"` in `engine/schema.py` and `engine/template/src/Reel.tsx`
+    so close-up talking heads keep head and face completely clear (forbids top-strip cards and
+    top-strip CTA over the head, defaults camera scale to `1.0`, allows low captions up to
+    `caption_y: 1420` below the chin). Clarifies privacy blur is off unless private content is on
+    screen. Expands unit suite to 26 tests.
 - `engine/raw_to_reel.py` (single script-first Raw-to-Reel standard): adds the reusable
   JSON-driven CLI engine (`raw_to_reel.py`, `schema.py`, `spine.py`, `qa.py`, `privacy_blur.py`,
   `remotion_env.py`, macOS Apple Vision `matte.swift`, locked Remotion `engine/template/`,
