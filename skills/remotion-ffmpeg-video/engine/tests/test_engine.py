@@ -348,6 +348,81 @@ class TestSchemaValidation(unittest.TestCase):
         self.assertAlmostEqual(ev_card["face_tail_acoustic_s"], 0.39, places=2)
         self.assertAlmostEqual(ev_card["end_card_duration_s"], 2.0, places=2)
 
+    def test_memory_points_validation_and_remap(self):
+        plan = _base_plan()
+        plan["overlay_mode"] = "clean_talking_head"
+        plan["fact_cards"] = []
+        plan["end_hold_s"] = 2.0
+        plan["shots"][-1] = {"t0": 18.0, "t1": 20.0, "kind": "end_hold"}
+        plan["captions"] = [{"t0": 0.0, "t1": 18.1, "text": "Last line"}]
+        plan["caption_y"] = 1480
+        plan["caption_scale"] = 0.85
+        plan["end_cta"] = {
+            "enabled": True,
+            "mode": "end_card",
+            "start_s": 18.2,
+            "title": "Sample CTA",
+            "url": "example.com",
+        }
+        plan["memory_points"] = {
+            "enabled": True,
+            "layout": "top_band",
+            "band_height": 472,
+            "video_shift_y": 280,
+            "items": [
+                {"t0": 1.0, "text": "First key point"},
+                {"t0": 5.0, "text": "Second key point"},
+                {"t0": 12.0, "text": "Third key point"},
+            ],
+        }
+        res = validate_plan(plan, Path("."), check_files=False)
+        self.assertTrue(res.ok, f"Valid memory_points top_band plan should pass: {res.errors}")
+        self.assertTrue(res.summary["memory_points_enabled"])
+        self.assertEqual(res.summary["memory_points_layout"], "top_band")
+        self.assertEqual(res.summary["memory_points_count"], 3)
+
+        # More than 5 points must fail
+        too_many = copy.deepcopy(plan)
+        too_many["memory_points"]["items"] = [{"t0": float(i), "text": f"Point {i}"} for i in range(6)]
+        res_many = validate_plan(too_many, Path("."), check_files=False)
+        self.assertFalse(res_many.ok)
+        self.assertTrue(any("1 to 5" in e for e in res_many.errors))
+
+        # Out-of-order timestamps must fail
+        bad_order = copy.deepcopy(plan)
+        bad_order["memory_points"]["items"][1]["t0"] = 0.5
+        res_order = validate_plan(bad_order, Path("."), check_files=False)
+        self.assertFalse(res_order.ok)
+        self.assertTrue(any("out of order" in e for e in res_order.errors))
+
+        # Banned term inside memory_points fails upfront
+        bad_term = copy.deepcopy(plan)
+        bad_term["memory_points"]["items"][0]["text"] = "Never mention CompetitorBrand"
+        res_term = validate_plan(bad_term, Path("."), check_files=False)
+        self.assertFalse(res_term.ok)
+        self.assertTrue(any("CompetitorBrand" in e for e in res_term.errors))
+
+        # side_stack layout also validates cleanly
+        side_plan = copy.deepcopy(plan)
+        side_plan["caption_y"] = 1350
+        side_plan["memory_points"]["layout"] = "side_stack"
+        side_plan["memory_points"]["side"] = "left"
+        res_side = validate_plan(side_plan, Path("."), check_files=False)
+        self.assertTrue(res_side.ok, f"Valid side_stack plan should pass: {res_side.errors}")
+
+        # Timeline remapping preserves and shifts memory_points items cleanly
+        orig_tl = compute_timeline(plan)
+        tight_pieces = [
+            {"id": "p1", "start": 0.5, "end": 9.5, "frames": 270},
+            {"id": "p2", "start": 12.0, "end": 19.0, "frames": 210},
+        ]
+        tmp_p = dict(plan)
+        tmp_p["pieces"] = tight_pieces
+        new_tl = compute_timeline(tmp_p)
+        remapped = remap_plan_to_timeline(plan, orig_tl, new_tl, tight_pieces)
+        self.assertEqual(len(remapped["memory_points"]["items"]), 3)
+        self.assertAlmostEqual(remapped["memory_points"]["items"][2]["t0"], 11.0, places=2)
+
 
 class TestCutGapFreezeAndEnvCompat(unittest.TestCase):
     def test_cut_gap_pass_and_fail_thresholds(self):

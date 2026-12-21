@@ -91,6 +91,31 @@ export type ThemeSpec = {
   dark?: string;
 };
 
+export type MemoryPointItem = {
+  t0: number;
+  text: string;
+};
+
+export type MemoryPointsLayout = 'top_band' | 'side_stack';
+
+export type MemoryPointsSpec = {
+  enabled: boolean;
+  layout?: MemoryPointsLayout;
+  bandHeight?: number;
+  videoShiftY?: number;
+  top?: number;
+  side?: 'left' | 'right';
+  width?: number;
+  marginX?: number;
+  rightSafeMargin?: number;
+  fontSize?: number;
+  mutedOpacity?: number;
+  bgColor?: string;
+  textColor?: string;
+  accentColor?: string;
+  items: MemoryPointItem[];
+};
+
 export type OverlayMode = 'standard' | 'clean_talking_head';
 
 export type ReelProps = {
@@ -101,7 +126,9 @@ export type ReelProps = {
   spineFile: string;
   overlayMode?: OverlayMode;
   brandLogo?: BrandLogoSpec | null;
+  memoryPoints?: MemoryPointsSpec | null;
   captionY: number;
+  captionScale?: number;
   faceTrack: [number, number, number][];
   shots: ShotSpec[];
   factCards: FactCardSpec[];

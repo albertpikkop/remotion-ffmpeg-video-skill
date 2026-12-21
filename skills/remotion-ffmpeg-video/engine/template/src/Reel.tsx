@@ -12,7 +12,15 @@ import {
   staticFile,
   useCurrentFrame,
 } from 'remotion';
-import type {BrandLogoSpec, CaptionSpec, EndCtaSpec, FactCardSpec, ReelProps, ShotSpec} from './types';
+import type {
+  BrandLogoSpec,
+  CaptionSpec,
+  EndCtaSpec,
+  FactCardSpec,
+  MemoryPointsSpec,
+  ReelProps,
+  ShotSpec,
+} from './types';
 
 const FONT = 'InterReel';
 const EDIT_GRADE = 'contrast(1.06) saturate(1.12) brightness(1.02)';
@@ -133,7 +141,9 @@ export const Reel: React.FC<ReelProps> = (props) => {
     spineFile,
     overlayMode = 'standard',
     brandLogo,
+    memoryPoints,
     captionY,
+    captionScale = 1.0,
     faceTrack,
     shots,
     factCards,
@@ -143,6 +153,11 @@ export const Reel: React.FC<ReelProps> = (props) => {
   } = props;
 
   const isCleanTalkingHead = overlayMode === 'clean_talking_head';
+  const hasTopBand = Boolean(
+    memoryPoints && memoryPoints.enabled && (memoryPoints.layout ?? 'top_band') === 'top_band',
+  );
+  const topBandH = hasTopBand ? (memoryPoints?.bandHeight ?? 468) : 0;
+  const topBandShiftY = hasTopBand ? (memoryPoints?.videoShiftY ?? 280) : 0;
 
   const HI = theme?.highlight ?? '#ffe56b';
   const INK = theme?.ink ?? '#18181b';
@@ -196,7 +211,41 @@ export const Reel: React.FC<ReelProps> = (props) => {
     const s = s0 + (s1 - s0) * prog;
     const [fx, fy] = faceAt(faceTrack, t, width, height);
     const tx = clamp((sShot.panX ?? width * 0.5) - fx * s, width - width * s, 0);
-    const ty = clamp((sShot.panY ?? 780) - fy * s, height - height * s, 0);
+    const baseTy = clamp((sShot.panY ?? 780) - fy * s, height - height * s, 0);
+
+    if (hasTopBand) {
+      const viewH = Math.max(1, height - topBandH);
+      // Position footage cleanly inside the viewport below the top band without cropping face/head
+      const localTy = clamp(baseTy + topBandShiftY - topBandH, viewH - height * s, 0);
+      return (
+        <div
+          style={{
+            position: 'absolute',
+            left: 0,
+            top: topBandH,
+            width,
+            height: viewH,
+            overflow: 'hidden',
+            background: DARK,
+          }}
+        >
+          <div
+            style={{
+              position: 'absolute',
+              left: tx,
+              top: localTy,
+              width,
+              height,
+              transform: `scale(${s})`,
+              transformOrigin: '0 0',
+              filter: grade,
+            }}
+          >
+            <OffthreadVideo src={staticFile(spineFile)} muted style={{width, height}} />
+          </div>
+        </div>
+      );
+    }
 
     return (
       <AbsoluteFill style={{overflow: 'hidden', background: DARK}}>
@@ -204,7 +253,7 @@ export const Reel: React.FC<ReelProps> = (props) => {
           style={{
             position: 'absolute',
             left: tx,
-            top: ty,
+            top: baseTy,
             width,
             height,
             transform: `scale(${s})`,
@@ -724,7 +773,10 @@ export const Reel: React.FC<ReelProps> = (props) => {
 
     const p = pop(f(active.t0), 5);
     const len = active.text.length;
-    const size = len > 29 ? 46 : len > 25 ? 52 : len > 21 ? 58 : 66;
+    const baseSize = len > 29 ? 46 : len > 25 ? 52 : len > 21 ? 58 : 66;
+    const size = Math.round(baseSize * captionScale);
+    const padV = Math.round(13 * captionScale);
+    const padH = Math.round(28 * captionScale);
     const runs = splitMarked(active.text, active.highlights);
 
     return (
@@ -744,8 +796,8 @@ export const Reel: React.FC<ReelProps> = (props) => {
           <div
             style={{
               background: 'rgba(14, 16, 20, 0.80)',
-              borderRadius: 24,
-              padding: '13px 28px 15px',
+              borderRadius: Math.round(24 * captionScale),
+              padding: `${padV}px ${padH}px ${padV + 2}px`,
               textAlign: 'center',
               fontFamily: FONT,
               fontWeight: 900,
@@ -771,7 +823,7 @@ export const Reel: React.FC<ReelProps> = (props) => {
   // 8b. Persistent small top-corner Brand Logo (never over face, hair, or forehead)
   const renderBrandLogo = (logo?: BrandLogoSpec | null) => {
     if (!logo || !logo.enabled || !logo.file) return null;
-    if (isEndCardActive) return null;
+    if (isEndCardActive || hasTopBand) return null;
     const posStyle = logo.position === 'top_right' ? {right: logo.marginX ?? 44} : {left: logo.marginX ?? 44};
     return (
       <div
@@ -793,6 +845,194 @@ export const Reel: React.FC<ReelProps> = (props) => {
             borderRadius: logo.borderRadius ?? 0,
           }}
         />
+      </div>
+    );
+  };
+
+  // 8c. Persistent building Memory Points (top_band or side_stack, calm entrance, no bounce)
+  const renderMemoryPoints = (mp?: MemoryPointsSpec | null) => {
+    if (!mp || !mp.enabled || isEndCardActive) return null;
+    const layout = mp.layout ?? 'top_band';
+    const items = mp.items ?? [];
+    const bg = mp.bgColor ?? PAPER;
+    const fg = mp.textColor ?? INK;
+    const accent = mp.accentColor ?? '#E78B2F';
+    const mutedOp = mp.mutedOpacity ?? 0.58;
+    const fs = mp.fontSize ?? (layout === 'top_band' ? 35 : 28);
+
+    const visibleIndices: number[] = [];
+    for (let i = 0; i < items.length; i++) {
+      if (t >= items[i].t0 - 1e-4) visibleIndices.push(i);
+    }
+    const newestIdx = visibleIndices.length > 0 ? visibleIndices[visibleIndices.length - 1] : -1;
+
+    const calmReveal = (t0: number) =>
+      interpolate(frame - f(t0), [0, 7], [0, 1], {
+        extrapolateLeft: 'clamp',
+        extrapolateRight: 'clamp',
+        easing: Easing.out(Easing.cubic),
+      });
+
+    if (layout === 'top_band') {
+      const bandH = mp.bandHeight ?? 468;
+      const padTop = mp.top ?? 90;
+      const padL = mp.marginX ?? 44;
+      const padR = mp.rightSafeMargin ?? 140;
+      return (
+        <div
+          style={{
+            position: 'absolute',
+            top: 0,
+            left: 0,
+            width,
+            height: bandH,
+            background: bg,
+            borderBottom: `5px solid ${accent}`,
+            boxShadow: '0 10px 30px rgba(14,16,20,0.24)',
+            padding: `${padTop}px ${padR}px 16px ${padL}px`,
+            boxSizing: 'border-box',
+            display: 'flex',
+            flexDirection: 'column',
+            fontFamily: FONT,
+          }}
+        >
+          {brandLogo && brandLogo.enabled && brandLogo.file ? (
+            <div style={{marginBottom: 14, display: 'flex', alignItems: 'center'}}>
+              <Img
+                src={staticFile(brandLogo.file)}
+                style={{
+                  width: Math.min(brandLogo.width ?? 196, 210),
+                  height: 'auto',
+                  display: 'block',
+                  borderRadius: brandLogo.borderRadius ?? 0,
+                }}
+              />
+            </div>
+          ) : null}
+          <div style={{display: 'flex', flexDirection: 'column', gap: 8}}>
+            {visibleIndices.map((idx) => {
+              const item = items[idx];
+              const rev = calmReveal(item.t0);
+              const isNewest = idx === newestIdx;
+              const rowOp = rev * (isNewest ? 1.0 : mutedOp);
+              return (
+                <div
+                  key={`mp-${idx}`}
+                  style={{
+                    display: 'flex',
+                    alignItems: 'center',
+                    gap: 14,
+                    opacity: rowOp,
+                    transform: `translateY(${(1 - rev) * 7}px)`,
+                    background: isNewest ? 'rgba(231, 139, 47, 0.16)' : 'transparent',
+                    borderLeft: isNewest ? `6px solid ${accent}` : '6px solid transparent',
+                    borderRadius: 12,
+                    padding: '6px 14px 6px 10px',
+                  }}
+                >
+                  <div
+                    style={{
+                      width: 34,
+                      height: 34,
+                      borderRadius: 999,
+                      background: isNewest ? accent : fg,
+                      color: isNewest ? fg : bg,
+                      display: 'flex',
+                      alignItems: 'center',
+                      justifyContent: 'center',
+                      fontSize: 21,
+                      fontWeight: 900,
+                      flexShrink: 0,
+                    }}
+                  >
+                    {idx + 1}
+                  </div>
+                  <div
+                    style={{
+                      fontSize: fs,
+                      fontWeight: isNewest ? 900 : 800,
+                      lineHeight: 1.15,
+                      letterSpacing: -0.4,
+                      color: fg,
+                      whiteSpace: 'nowrap',
+                    }}
+                  >
+                    {item.text}
+                  </div>
+                </div>
+              );
+            })}
+          </div>
+        </div>
+      );
+    }
+
+    // side_stack layout (for comparison or wider shots)
+    const sidePos = mp.side === 'right' ? {right: mp.rightSafeMargin ?? 140} : {left: mp.marginX ?? 34};
+    return (
+      <div
+        style={{
+          position: 'absolute',
+          top: mp.top ?? 220,
+          ...sidePos,
+          width: mp.width ?? 360,
+          display: 'flex',
+          flexDirection: 'column',
+          gap: 10,
+          fontFamily: FONT,
+        }}
+      >
+        {visibleIndices.map((idx) => {
+          const item = items[idx];
+          const rev = calmReveal(item.t0);
+          const isNewest = idx === newestIdx;
+          const rowOp = rev * (isNewest ? 0.98 : mutedOp);
+          return (
+            <div
+              key={`mps-${idx}`}
+              style={{
+                display: 'flex',
+                alignItems: 'center',
+                gap: 10,
+                opacity: rowOp,
+                transform: `translateY(${(1 - rev) * 7}px)`,
+                background: isNewest ? bg : 'rgba(250, 241, 228, 0.88)',
+                borderLeft: `6px solid ${isNewest ? accent : fg}`,
+                borderRadius: 16,
+                padding: '10px 14px',
+                boxShadow: '0 8px 24px rgba(0,0,0,0.32)',
+              }}
+            >
+              <div
+                style={{
+                  width: 28,
+                  height: 28,
+                  borderRadius: 999,
+                  background: isNewest ? accent : fg,
+                  color: isNewest ? fg : bg,
+                  display: 'flex',
+                  alignItems: 'center',
+                  justifyContent: 'center',
+                  fontSize: 18,
+                  fontWeight: 900,
+                  flexShrink: 0,
+                }}
+              >
+                {idx + 1}
+              </div>
+              <div
+                style={{
+                  fontSize: fs,
+                  fontWeight: isNewest ? 900 : 800,
+                  lineHeight: 1.15,
+                  color: fg,
+                }}
+              >
+                {item.text}
+              </div>
+            </div>
+          );
+        })}
       </div>
     );
   };
@@ -1095,6 +1335,7 @@ export const Reel: React.FC<ReelProps> = (props) => {
       {shot.kind === 'raw_vs_edited_wipe' ? renderRawWipeOverlay(shot) : null}
 
       {renderBrandLogo(brandLogo)}
+      {renderMemoryPoints(memoryPoints)}
       {factCards.map((c, idx) => renderFactCard(c, idx))}
       {!isEndCardActive ? renderCaptions() : null}
       {renderEndCta(endCta)}
