@@ -331,6 +331,7 @@ def cmd_render(args: argparse.Namespace) -> int:
         "true_peak_dbfs": qa_report["audio"]["true_peak_dbfs"],
         "longest_silence_ms": qa_report["longest_silence_ms"],
         "longest_silence_window_s": qa_report["longest_silence_window_s"],
+        "safe_area": qa_report.get("safe_area"),
         "cuts": [
             {
                 "cut": c["cut"],

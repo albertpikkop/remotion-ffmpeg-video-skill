@@ -2,6 +2,21 @@
 
 ## Unreleased
 
+- `engine/raw_to_reel.py` clean-text captions, emphasis sizing, safe-area QA gate, and `overlay_plain`:
+  - Adds `caption_style` (`"pill" | "clean_text"` for clean boxless white text with soft dark
+    shadow/outline), `caption_emphasis_scale` (`1.0..1.45` to enlarge `==highlighted==` anchor
+    words alongside emphasis colour), and `caption_animation` (`"pop" | "calm"` for smooth
+    non-bouncy fade) in `schema.py`, `spine.py`, `types.ts`, and `Reel.tsx`.
+  - Adds `qa.safe_area` (`enabled`, `top_px`, `bottom_px`, `right_px`, `left_px`) validated upfront
+    in `schema.py`, constrained in `Reel.tsx` caption margins, and measured via Pillow font glyph
+    metrics across all captions and overlays as automated QA gate `safe_area_bounds_pass` in
+    `qa.py`. Extends `build_preview_sheet` to render 7 to 9 preview picks in a 3x3 grid.
+  - Adds `layout: "overlay_plain"` to `memory_points` in `schema.py`, `spine.py`, `types.ts`, and
+    `Reel.tsx` for transparent, plain white text with soft dark drop shadow directly over
+    full-frame footage (no band, card, pill, highlight bar, or circle badges; supports
+    `bullet_style: "number" | "dot"`, `line_height`, calm non-bouncy fade-in, newest point full
+    white and earlier points dimmed). Expands unit suite to 31 passing tests; updated `SKILL.md`
+    and `README.md`.
 - `engine/raw_to_reel.py` persistent building `memory_points` and `caption_scale`:
   - Adds reusable `memory_points` plan option (1 to 5 concise spoken bullet points that appear as
     spoken and stay visible until the end card, calm non-bouncy entrance, newest point highlighted
