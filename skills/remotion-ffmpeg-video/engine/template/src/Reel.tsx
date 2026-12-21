@@ -2,6 +2,7 @@ import React from 'react';
 import {
   AbsoluteFill,
   Easing,
+  Img,
   OffthreadVideo,
   Sequence,
   continueRender,
@@ -11,7 +12,7 @@ import {
   staticFile,
   useCurrentFrame,
 } from 'remotion';
-import type {CaptionSpec, EndCtaSpec, FactCardSpec, ReelProps, ShotSpec} from './types';
+import type {BrandLogoSpec, CaptionSpec, EndCtaSpec, FactCardSpec, ReelProps, ShotSpec} from './types';
 
 const FONT = 'InterReel';
 const EDIT_GRADE = 'contrast(1.06) saturate(1.12) brightness(1.02)';
@@ -131,6 +132,7 @@ export const Reel: React.FC<ReelProps> = (props) => {
     height,
     spineFile,
     overlayMode = 'standard',
+    brandLogo,
     captionY,
     faceTrack,
     shots,
@@ -151,6 +153,10 @@ export const Reel: React.FC<ReelProps> = (props) => {
   const frame = useCurrentFrame();
   const t = frame / fps;
   const f = (sec: number) => Math.round(sec * fps);
+
+  const isEndCardActive = Boolean(
+    endCta && endCta.enabled && endCta.mode === 'end_card' && frame >= f(endCta.start_s),
+  );
 
   const pop = (startFrame: number, dur = 7) =>
     spring({
@@ -762,13 +768,241 @@ export const Reel: React.FC<ReelProps> = (props) => {
     );
   };
 
-  // 9. Editorial End CTA card
+  // 8b. Persistent small top-corner Brand Logo (never over face, hair, or forehead)
+  const renderBrandLogo = (logo?: BrandLogoSpec | null) => {
+    if (!logo || !logo.enabled || !logo.file) return null;
+    if (isEndCardActive) return null;
+    const posStyle = logo.position === 'top_right' ? {right: logo.marginX ?? 44} : {left: logo.marginX ?? 44};
+    return (
+      <div
+        style={{
+          position: 'absolute',
+          top: logo.top ?? 120,
+          ...posStyle,
+          width: logo.width ?? 220,
+          opacity: logo.opacity ?? 0.96,
+          filter: 'drop-shadow(0 6px 18px rgba(0,0,0,0.28))',
+        }}
+      >
+        <Img
+          src={staticFile(logo.file)}
+          style={{
+            width: '100%',
+            height: 'auto',
+            display: 'block',
+            borderRadius: logo.borderRadius ?? 0,
+          }}
+        />
+      </div>
+    );
+  };
+
+  // 9. Editorial End CTA (top_card | lower_pill | end_card)
   const renderEndCta = (cta?: EndCtaSpec | null) => {
     if (!cta || !cta.enabled) return null;
-    const top = cta.top ?? 282;
-    if (isCleanTalkingHead && top < 1000) return null;
+    const mode = cta.mode ?? 'top_card';
     const st = f(cta.start_s);
     if (frame < st) return null;
+
+    if (mode === 'end_card') {
+      const totalF = Math.max(1, props.durationInFrames - st);
+      const localF = frame - st;
+      const prog = clamp(localF / totalF, 0, 1);
+      const fadeIn = interpolate(localF, [0, 6], [0, 1], {
+        extrapolateLeft: 'clamp',
+        extrapolateRight: 'clamp',
+      });
+      const p = pop(st + 1, 9);
+      const bg = cta.bgColor ?? PAPER;
+      const fg = cta.textColor ?? INK;
+      const accent = cta.accentColor ?? HI;
+      const urlText = cta.url ?? cta.handle;
+      // Gentle living gradient + smooth accent bar motion keeps card calm and avoids freeze-frame hits
+      const gradX = 28 + 44 * prog;
+      const gradY = 22 + 52 * prog;
+      const barW = 140 + 460 * prog;
+
+      return (
+        <AbsoluteFill
+          style={{
+            opacity: fadeIn,
+            background: `radial-gradient(circle at ${gradX}% ${gradY}%, #ffffff 0%, ${bg} 55%, #efe3cf 100%)`,
+            display: 'flex',
+            flexDirection: 'column',
+            alignItems: 'center',
+            justifyContent: 'center',
+            padding: '0 72px',
+            boxSizing: 'border-box',
+          }}
+        >
+          <div
+            style={{
+              display: 'flex',
+              flexDirection: 'column',
+              alignItems: 'center',
+              textAlign: 'center',
+              transform: `translateY(${(1 - p) * 18 - 8 * prog}px) scale(${0.96 + 0.04 * p + 0.025 * prog})`,
+              fontFamily: FONT,
+            }}
+          >
+            {cta.logoFile ? (
+              <Img
+                src={staticFile(cta.logoFile)}
+                style={{
+                  width: cta.logoWidth ?? 460,
+                  height: 'auto',
+                  display: 'block',
+                  marginBottom: 42,
+                }}
+              />
+            ) : null}
+            <div
+              style={{
+                width: barW,
+                height: 7,
+                borderRadius: 999,
+                background: accent,
+                marginBottom: 42,
+              }}
+            />
+            {cta.badge ? (
+              <div
+                style={{
+                  background: fg,
+                  color: accent,
+                  fontSize: 28,
+                  fontWeight: 900,
+                  letterSpacing: 2.2,
+                  padding: '8px 24px',
+                  borderRadius: 999,
+                  textTransform: 'uppercase',
+                  marginBottom: 22,
+                }}
+              >
+                {cta.badge}
+              </div>
+            ) : null}
+            <div
+              style={{
+                fontSize: 72,
+                fontWeight: 900,
+                lineHeight: 1.12,
+                letterSpacing: -1.2,
+                color: fg,
+              }}
+            >
+              {renderMarked(cta.title, cta.highlights)}
+            </div>
+            {cta.sub ? (
+              <div
+                style={{
+                  fontSize: 34,
+                  fontWeight: 700,
+                  color: MUTED,
+                  marginTop: 18,
+                  lineHeight: 1.2,
+                }}
+              >
+                {cta.sub}
+              </div>
+            ) : null}
+            {urlText ? (
+              <div
+                style={{
+                  marginTop: 40,
+                  background: accent,
+                  color: fg,
+                  fontSize: 44,
+                  fontWeight: 900,
+                  letterSpacing: -0.4,
+                  padding: '18px 46px',
+                  borderRadius: 999,
+                  boxShadow: '0 14px 36px rgba(14,16,20,0.16)',
+                  whiteSpace: 'nowrap',
+                }}
+              >
+                {urlText}
+              </div>
+            ) : null}
+            {cta.phone ? (
+              <div
+                style={{
+                  fontSize: 34,
+                  fontWeight: 800,
+                  color: MUTED,
+                  marginTop: 22,
+                  whiteSpace: 'nowrap',
+                }}
+              >
+                {cta.phone}
+              </div>
+            ) : null}
+          </div>
+        </AbsoluteFill>
+      );
+    }
+
+    if (mode === 'lower_pill') {
+      const p = pop(st, 8);
+      const top = cta.top ?? captionY;
+      const accent = cta.accentColor ?? HI;
+      const fg = cta.textColor ?? INK;
+      const bg = cta.bgColor ?? PAPER;
+      const urlText = cta.url ?? cta.handle;
+      return (
+        <div
+          style={{
+            position: 'absolute',
+            top,
+            left: 0,
+            width,
+            display: 'flex',
+            justifyContent: 'center',
+            opacity: p,
+            transform: `translateY(${(1 - p) * 16}px) scale(${0.92 + 0.08 * p})`,
+            transformOrigin: 'center bottom',
+          }}
+        >
+          <div
+            style={{
+              background: bg,
+              color: fg,
+              borderRadius: 28,
+              padding: '18px 38px 20px',
+              fontFamily: FONT,
+              boxShadow: '0 16px 44px rgba(0,0,0,0.42)',
+              textAlign: 'center',
+              maxWidth: 920,
+              border: `3px solid ${accent}`,
+            }}
+          >
+            <div style={{fontSize: 50, fontWeight: 900, lineHeight: 1.12, color: fg, whiteSpace: 'nowrap'}}>
+              {renderMarked(cta.title, cta.highlights)}
+            </div>
+            {urlText ? (
+              <div
+                style={{
+                  display: 'inline-block',
+                  marginTop: 12,
+                  background: accent,
+                  color: fg,
+                  fontSize: 34,
+                  fontWeight: 900,
+                  padding: '6px 26px',
+                  borderRadius: 999,
+                  whiteSpace: 'nowrap',
+                }}
+              >
+                {urlText}
+              </div>
+            ) : null}
+          </div>
+        </div>
+      );
+    }
+
+    const top = cta.top ?? 282;
+    if (isCleanTalkingHead && top < 1000) return null;
     const p = pop(st, 9);
     return (
       <div
@@ -860,9 +1094,10 @@ export const Reel: React.FC<ReelProps> = (props) => {
       {isBrollOverSpeaker ? renderBrollPipWindow(shot) : null}
       {shot.kind === 'raw_vs_edited_wipe' ? renderRawWipeOverlay(shot) : null}
 
+      {renderBrandLogo(brandLogo)}
       {factCards.map((c, idx) => renderFactCard(c, idx))}
+      {!isEndCardActive ? renderCaptions() : null}
       {renderEndCta(endCta)}
-      {renderCaptions()}
     </AbsoluteFill>
   );
 };

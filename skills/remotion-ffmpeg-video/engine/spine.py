@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import json
 import re
+import shutil
 import subprocess
 from pathlib import Path
 from typing import Any
@@ -551,12 +552,58 @@ def build_and_render(
             sc["rawClip"] = raw_clip_name
         shots_for_props.append(sc)
 
+    # Copy optional brand_logo and end_cta logo assets into Remotion public/
+    brand_logo_props: dict[str, Any] | None = None
+    brand_logo_cfg = effective_plan.get("brand_logo")
+    if isinstance(brand_logo_cfg, dict) and brand_logo_cfg.get("enabled", False):
+        logo_src = resolve_asset_path(str(brand_logo_cfg["path"]), plan_dir, assets_dir)
+        ext = logo_src.suffix.lower() or ".png"
+        logo_name = f"brand-logo{ext}"
+        shutil.copy2(logo_src, public_dir / logo_name)
+        brand_logo_props = {
+            "enabled": True,
+            "file": logo_name,
+            "position": str(brand_logo_cfg.get("position", "top_left")),
+            "width": int(brand_logo_cfg.get("width", 220)),
+            "top": int(brand_logo_cfg.get("top", 120)),
+            "marginX": int(brand_logo_cfg.get("margin_x", 44)),
+            "opacity": float(brand_logo_cfg.get("opacity", 0.96)),
+            "borderRadius": int(brand_logo_cfg.get("border_radius", 0)),
+        }
+
+    end_cta_props: dict[str, Any] | None = None
+    end_cta_cfg = effective_plan.get("end_cta")
+    end_card_start_s: float | None = None
+    if isinstance(end_cta_cfg, dict) and end_cta_cfg.get("enabled", True):
+        end_cta_props = dict(end_cta_cfg)
+        end_cta_props["mode"] = str(end_cta_cfg.get("mode", "top_card"))
+        for snake_k, camel_k in (
+            ("logo_width", "logoWidth"),
+            ("bg_color", "bgColor"),
+            ("text_color", "textColor"),
+            ("accent_color", "accentColor"),
+        ):
+            if snake_k in end_cta_cfg and camel_k not in end_cta_props:
+                end_cta_props[camel_k] = end_cta_cfg[snake_k]
+        if end_cta_cfg.get("logo_path"):
+            cta_logo_src = resolve_asset_path(str(end_cta_cfg["logo_path"]), plan_dir, assets_dir)
+            cta_ext = cta_logo_src.suffix.lower() or ".png"
+            cta_logo_name = f"end-cta-logo{cta_ext}"
+            shutil.copy2(cta_logo_src, public_dir / cta_logo_name)
+            end_cta_props["logoFile"] = cta_logo_name
+        elif brand_logo_props is not None:
+            end_cta_props["logoFile"] = brand_logo_props["file"]
+        if end_cta_props["mode"] == "end_card":
+            end_card_start_s = float(end_cta_props["start_s"])
+
     # Save timeline_map.json
     timeline_map = {
         **timeline,
         "name": name,
         "source": src_info,
         "overlay_mode": effective_plan.get("overlay_mode", "standard"),
+        "brand_logo_enabled": brand_logo_props is not None,
+        "end_card_start_s": end_card_start_s,
         "privacy_blur_enabled": use_pblur,
         "audio_crossfade_ms": round(xfade_samples / (sr_audio / 1000.0), 2),
         "pause_tightening": pause_tightening_report,
@@ -573,12 +620,13 @@ def build_and_render(
         "durationInFrames": total_frames,
         "spineFile": "spine.mp4",
         "overlayMode": effective_plan.get("overlay_mode", "standard"),
+        "brandLogo": brand_logo_props,
         "captionY": int(effective_plan.get("caption_y", 1255)),
         "faceTrack": effective_plan.get("face_track") or [[0.0, width / 2.0, height * 0.44]],
         "shots": shots_for_props,
         "factCards": effective_plan.get("fact_cards") or [],
         "captions": effective_plan.get("captions") or [],
-        "endCta": effective_plan.get("end_cta") or None,
+        "endCta": end_cta_props,
         "theme": effective_plan.get("theme") or None,
     }
     props_path = work / "reel_props.json"
