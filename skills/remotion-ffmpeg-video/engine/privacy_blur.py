@@ -12,6 +12,7 @@ from PIL import Image, ImageFilter
 
 ENGINE_DIR = Path(__file__).resolve().parent
 MATTE_SWIFT = ENGINE_DIR / "matte.swift"
+EXACT = "bicubic+accurate_rnd+full_chroma_int"
 
 
 def make_zone_mask(
@@ -73,6 +74,25 @@ def blur_band_normconv(
     return np.array(Image.fromarray(norm).resize((w, bh), Image.BICUBIC), dtype=np.float32)
 
 
+def raw_reader(src: Path) -> list[str]:
+    """Frames as 8-bit rgb. Rounded, not cut off: a cut-off step makes the whole picture darker."""
+    look = f"scale=in_color_matrix=bt709:in_range=tv:out_range=pc:flags={EXACT},format=rgb24"
+    return ["ffmpeg", "-v", "error", "-i", str(src), "-vf", look, "-f", "rawvideo", "-pix_fmt", "rgb24", "-"]
+
+
+def raw_writer(dst: Path, width: int, height: int, fps: int) -> list[str]:
+    look = f"scale=in_range=pc:out_color_matrix=bt709:out_range=tv:flags={EXACT},format=yuv420p"
+    return [
+        "ffmpeg", "-v", "error", "-y",
+        "-f", "rawvideo", "-pix_fmt", "rgb24", "-s", f"{width}x{height}", "-r", str(fps), "-i", "-",
+        "-vf", look, "-c:v", "libx264", "-preset", "medium", "-crf", "12",
+        "-pix_fmt", "yuv420p",
+        "-color_primaries", "bt709", "-color_trc", "bt709", "-colorspace", "bt709",
+        "-movflags", "+faststart",
+        str(dst),
+    ]
+
+
 def run_privacy_blur(
     src_mp4: Path,
     dst_mp4: Path,
@@ -127,22 +147,8 @@ def run_privacy_blur(
     my0 = int(round(y0 * (mh / height)))
     my1 = max(my0 + 1, int(round(y1 * (mh / height))))
 
-    dec = subprocess.Popen(
-        ["ffmpeg", "-v", "error", "-i", str(src_mp4), "-f", "rawvideo", "-pix_fmt", "rgb24", "-"],
-        stdout=subprocess.PIPE,
-    )
-    enc = subprocess.Popen(
-        [
-            "ffmpeg", "-v", "error", "-y",
-            "-f", "rawvideo", "-pix_fmt", "rgb24", "-s", f"{width}x{height}", "-r", str(fps), "-i", "-",
-            "-c:v", "libx264", "-preset", "medium", "-crf", "12",
-            "-pix_fmt", "yuv420p",
-            "-color_primaries", "bt709", "-color_trc", "bt709", "-colorspace", "bt709",
-            "-movflags", "+faststart",
-            str(dst_mp4),
-        ],
-        stdin=subprocess.PIPE,
-    )
+    dec = subprocess.Popen(raw_reader(src_mp4), stdout=subprocess.PIPE)
+    enc = subprocess.Popen(raw_writer(dst_mp4, width, height, fps), stdin=subprocess.PIPE)
 
     frame_size = width * height * 3
     mframe_size = mw * mh
@@ -167,7 +173,7 @@ def run_privacy_blur(
 
         mix = bg[:, :, None] * zone_band
         comp = orig_band.astype(np.float32) * (1.0 - mix) + blur_band * mix
-        frame[y0:y1, :, :] = np.clip(comp, 0, 255).astype(np.uint8)
+        frame[y0:y1, :, :] = np.clip(np.rint(comp), 0, 255).astype(np.uint8)
         enc.stdin.write(frame.tobytes())
 
         if (i + 1) % 300 == 0 or (i + 1) == nframes:

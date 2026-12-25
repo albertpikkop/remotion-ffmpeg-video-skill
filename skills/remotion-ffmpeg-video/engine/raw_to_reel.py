@@ -3,58 +3,92 @@
 
 Subcommands:
   probe-transcribe  Inspect raw video + Whisper large-v3 + 10ms RMS -> intake.json + intake-grid.png
-  validate-plan     Fail-fast schema, asset, timing, safe-zone & banned-term validation (< 1s)
+  validate-plan     Everything the finished video would fail on, found in seconds: words, places, cuts, clips, faces, sound
+  preview-sheet     The same preparation as the render, then single pictures of the video on one sheet
+  check-again       Only the final check of the last render, after a change of the qa settings
   render            Deterministic A-roll spine + optional privacy blur + B-roll + Remotion + QA + freeze
 """
 from __future__ import annotations
 
 import argparse
+import importlib
+import importlib.util
 import json
 import os
+import shutil
 import subprocess
 import sys
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from typing import Any
 
 ENGINE_DIR = Path(__file__).resolve().parent
+MOST_STILLS = 30  # a preview shows every page of words once
+RENDERED_TIMELINE = "rendered-timeline.json"  # the times of the last render
+RENDERED_NOTE = "rendered.json"  # what the last render was made from, for check-again
 
 
-def _ensure_venv_if_needed(subcommand: str) -> None:
-    """Auto re-exec under a configured local Python venv if heavy deps are missing."""
-    if subcommand == "validate-plan":
-        return
-    if os.environ.get("_RAW_TO_REEL_REEXEC") == "1":
-        return
+OLDEST_PYTHON = (3, 10)
+PACKAGES = {"numpy": "numpy", "PIL": "Pillow", "faster_whisper": "faster-whisper"}  # what is imported, and what it is called
+WITHOUT_WHISPER = ("make-plan", "validate-plan", "preview-sheet")
+
+
+def _takes_text_off_a_screen(args: argparse.Namespace) -> bool:
+    """Whether this run needs OpenCV: for still_screen, unless the plan is checked on paper only."""
+    plan = getattr(args, "short", None) or getattr(args, "plan", None)
+    if not plan or getattr(args, "skip_file_check", False):
+        return False
     try:
-        import faster_whisper  # noqa: F401
-        import numpy  # noqa: F401
-        from PIL import Image  # noqa: F401
-        return
-    except ImportError:
-        pass
+        still = json.loads(Path(plan).expanduser().read_text(encoding="utf-8")).get("still_screen")
+    except (OSError, ValueError, AttributeError):
+        return False  # the plan check says what is wrong with this file
+    return isinstance(still, dict) and bool(still.get("enabled", bool(getattr(args, "short", None))))  # in a short plan it is on when it is there
 
-    candidates: list[Path] = []
+
+def _missing(args: argparse.Namespace) -> list[str]:
+    """What this Python lacks for the command, by the names a reader can look up."""
+    missing = [] if sys.version_info >= OLDEST_PYTHON else ["Python {}.{}".format(*OLDEST_PYTHON)]
+    for module, package in PACKAGES.items():
+        if module == "faster_whisper" and args.command in WITHOUT_WHISPER:
+            continue
+        try:
+            importlib.import_module(module)
+        except ImportError:
+            missing = [*missing, package]
+    without_opencv = _takes_text_off_a_screen(args) and importlib.util.find_spec("cv2") is None
+    return [*missing, *(["OpenCV (opencv-python-headless)"] if without_opencv else [])]
+
+
+def _place(python: str | Path) -> str:
+    """Where a Python lies. Its own link is not followed: the one in a venv leads to the Python it was made from, which has other packages."""
+    path = Path(python)
+    return str(path.parent.resolve() / path.name)
+
+
+def _ensure_venv_if_needed(args: argparse.Namespace) -> None:
+    """Start again under a configured local Python where this one cannot do the job, and say so. Without any, say what is missing."""
+    missing = _missing(args)
+    if not missing:
+        return
+    lacks = " and ".join(missing)
+    here = f"{sys.executable}, Python {'.'.join(map(str, sys.version_info[:3]))}"
     env_py = os.environ.get("RAW_TO_REEL_PYTHON")
-    if env_py:
-        candidates.append(Path(env_py).expanduser())
-    candidates.extend([
+    candidates = [
+        *([Path(env_py).expanduser()] if env_py else []),
         ENGINE_DIR / ".venv" / "bin" / "python",
         ENGINE_DIR / "venv" / "bin" / "python",
         ENGINE_DIR / ".cache" / "venv" / "bin" / "python",
         Path.home() / ".cache" / "raw-to-reel" / "venv" / "bin" / "python",
-    ])
-
-    cur = Path(sys.executable).resolve()
-    for venv_py in candidates:
-        if venv_py.exists() and venv_py.resolve() != cur:
-            env = dict(os.environ)
-            env["_RAW_TO_REEL_REEXEC"] = "1"
-            os.execve(str(venv_py), [str(venv_py), *sys.argv], env)
+    ]
+    again = os.environ.get("_RAW_TO_REEL_REEXEC") == "1"
+    for venv_py in candidates if not again else []:
+        if venv_py.exists() and _place(venv_py) != _place(sys.executable):
+            print(f"[python] {args.command} needs {lacks}, which {here} does not have: going on with {venv_py}", file=sys.stderr, flush=True)
+            os.execve(str(venv_py), [str(venv_py), *sys.argv], {**os.environ, "_RAW_TO_REEL_REEXEC": "1"})
 
     print(
-        "ERROR: faster-whisper, numpy, and Pillow are required for this command.\n"
-        "Run raw_to_reel.py with your Python venv (e.g. /path/to/venv/bin/python raw_to_reel.py ...)\n"
-        "or set RAW_TO_REEL_PYTHON=/path/to/venv/bin/python.",
+        f"ERROR: {args.command} needs {lacks}, which {here} does not have. "
+        "Start raw_to_reel.py with a Python that has it, or set RAW_TO_REEL_PYTHON=/path/to/venv/bin/python.",
         file=sys.stderr,
     )
     raise SystemExit(2)
@@ -92,10 +126,12 @@ def _detect_cut_candidates(
 
 
 def _build_intake_grid(
-    input_path: Path, dur_s: float, out_png: Path, tmp_dir: Path, num_frames: int = 9, is_hdr: bool = False
+    input_path: Path, dur_s: float, out_png: Path, tmp_dir: Path, num_frames: int = 9, is_hdr: bool = False, note: str = ""
 ) -> Path:
     """Build 1 single 6-9 frame intake grid PNG with timestamp labels and subtle 200px ruler ticks."""
     from PIL import Image, ImageDraw, ImageFont
+
+    from color_convert import ONLY_ON_A_MAC, sdr_stills
 
     font_bold = ENGINE_DIR / "template" / "public" / "fonts" / "Inter-Bold.ttf"
     font_black = ENGINE_DIR / "template" / "public" / "fonts" / "Inter-Black.ttf"
@@ -127,14 +163,17 @@ def _build_intake_grid(
     t_lo = min(0.3, dur_s * 0.05)
     t_hi = max(t_lo + 0.1, dur_s - 0.3)
     times = [round(t_lo + (t_hi - t_lo) * (i / max(1, n - 1)), 2) for i in range(n)]
-    hdr_prefix = "colorspace=all=bt709:iall=bt2020:fast=0," if is_hdr else ""
+    true_stills = sdr_stills(input_path, tmp_dir / "sdr", times) if is_hdr else None
+    if is_hdr and true_stills is None:
+        raise RuntimeError(f"{input_path.name} {ONLY_ON_A_MAC}")
 
     for idx, ts in enumerate(times):
         fp = tmp_dir / f"intake_{idx + 1}.png"
+        frame_in = ["-i", str(true_stills[idx])] if true_stills else ["-ss", f"{ts:.3f}", "-i", str(input_path)]
         subprocess.run(
             [
-                "ffmpeg", "-v", "error", "-y", "-ss", f"{ts:.3f}", "-i", str(input_path),
-                "-vf", f"{hdr_prefix}scale=1080:1920:force_original_aspect_ratio=increase,crop=1080:1920",
+                "ffmpeg", "-v", "error", "-y", *frame_in,
+                "-vf", f"{note + ',' if note else ''}scale=1080:1920:force_original_aspect_ratio=increase,crop=1080:1920",
                 "-frames:v", "1", str(fp),
             ],
             check=True,
@@ -163,8 +202,11 @@ def _build_intake_grid(
 def cmd_probe_transcribe(args: argparse.Namespace) -> int:
     import numpy as np
     from audio_cuts import compute_rms_db, detect_speech_mask, find_silences_between_speech, find_speech_islands
-    from qa import load_whisper_model
-    from spine import _find_quiet_room_tone_window, probe_video
+    import listening
+    import notes
+    from color_convert import sdr_stills
+    from sound import quiet_window
+    from spine import colour_note, probe_video
 
     inp = Path(args.input).expanduser().resolve()
     if not inp.is_file():
@@ -183,25 +225,6 @@ def cmd_probe_transcribe(args: argparse.Namespace) -> int:
         check=True,
     )
 
-    print("[intake] Transcribing with faster-whisper large-v3...", flush=True)
-    model = load_whisper_model("large-v3", cpu_threads=6)
-    segs, info = model.transcribe(
-        str(wav_16k),
-        language=args.language,
-        word_timestamps=True,
-        beam_size=2,
-        vad_filter=False,
-        condition_on_previous_text=False,
-        initial_prompt=args.prompt or None,
-    )
-
-    segments: list[dict[str, Any]] = []
-    words: list[dict[str, Any]] = []
-    for seg in segs:
-        segments.append({"s": round(float(seg.start), 3), "e": round(float(seg.end), 3), "text": seg.text.strip()})
-        for w in (seg.words or []):
-            words.append({"s": round(float(w.start), 3), "e": round(float(w.end), 3), "w": w.word.strip()})
-
     raw_f32 = subprocess.check_output(["ffmpeg", "-v", "error", "-i", str(wav_16k), "-f", "f32le", "-"])
     x = np.frombuffer(raw_f32, dtype=np.float32)
     rms_db, floor_db_raw = compute_rms_db(x, sample_rate=16000, frame_ms=10)
@@ -212,21 +235,33 @@ def cmd_probe_transcribe(args: argparse.Namespace) -> int:
         {"s": round(a, 3), "e": round(b, 3), "dur_s": round(b - a, 3)}
         for a, b in find_speech_islands(speech_mask, frame_ms=10)
     ]
+    kept = listening.kept_file(wav_16k, listening.MODELS, args.language, args.prompt)
+    heard = notes.read(kept)
+    if heard is not None and {"segments", "words"} <= set(heard):
+        print("[intake] This recording was listened to before: using what was heard then", flush=True)
+    else:
+        print("[intake] Listening to every stretch he speaks...", flush=True)
+        listener, model = listening.quickest_model()
+        heard = {"listener": listener, **listening.hear(model, x, speech_islands, args.language, args.prompt)}
+        notes.write(kept, heard)
+    print(f"[intake] Listened with {heard.get('listener', 'a model nobody wrote down')}", flush=True)
+    segments, words = heard["segments"], listening.on_his_voice(heard["words"], rms_db, core_db)
     waveform_pauses = find_silences_between_speech(
         rms_db, floor_db_raw, frame_ms=10, min_silence_ms=300, speech_mask=speech_mask
     )
 
     cut_candidates = _detect_cut_candidates(words, rms_db, floor_db, min_gap_ms=150)
-    room_tone = list(_find_quiet_room_tone_window(inp, meta["duration_s"]))
+    room_tone = list(quiet_window(inp, meta["duration_s"]))
 
     grid_png = out_dir / "intake-grid.png"
     _build_intake_grid(
-        inp, meta["duration_s"], grid_png, out_dir / "_intake_tiles", num_frames=args.frames, is_hdr=meta["is_hdr"]
+        inp, meta["duration_s"], grid_png, out_dir / "_intake_tiles", num_frames=args.frames, is_hdr=meta["is_hdr"], note=colour_note(meta)
     )
 
     intake = {
         "source": meta,
-        "language": info.language,
+        "language": args.language,
+        "listener": heard.get("listener"),
         "rms_floor_db": floor_db,
         "speech_core_thresh_db": core_db,
         "speech_edge_thresh_db": edge_db,
@@ -247,10 +282,50 @@ def cmd_probe_transcribe(args: argparse.Namespace) -> int:
         flush=True,
     )
     print(f"[intake] Visual grid -> {grid_png}", flush=True)
+
+    found = listening.stretches(intake)
+    (out_dir / "lines.txt").write_text(listening.as_text(found), encoding="utf-8")
+    labels = listening.looks(found)
+    times = [second for _, second in labels]
+    stills = sdr_stills(inp, out_dir / "_intake_tiles" / "line", times) if meta["is_hdr"] and labels else None
+    if stills is None:
+        stills = [out_dir / "_intake_tiles" / f"line_{n}.png" for n, _ in labels]
+        for picture, second in zip(stills, times):
+            subprocess.run(["ffmpeg", "-v", "error", "-y", "-ss", f"{second:.2f}", "-i", str(inp), "-frames:v", "1", str(picture)], check=True)
+    if labels:
+        listening.draw_sheet(stills, labels, out_dir / "lines-sheet.png")
+    print(f"[intake] What he says, line by line -> {out_dir / 'lines.txt'}, a picture of each -> {out_dir / 'lines-sheet.png'}", flush=True)
     return 0
 
 
+def cmd_make_plan(args: argparse.Namespace) -> int:
+    """The short plan becomes the full plan, and the full plan is checked at once."""
+    import short_plan
+    from spine import probe_video
+
+    short_path = Path(args.short).expanduser().resolve()
+    try:
+        short = json.loads(short_path.read_text(encoding="utf-8"))
+        short_plan.check(short)
+        recording = Path(short["recording"]).expanduser()
+        recording = recording if recording.is_absolute() else short_path.parent / recording
+        if not recording.is_file():
+            raise short_plan.ShortPlanError(f"the recording is not there: {recording}")
+        meta = probe_video(recording)
+        plan = short_plan.build(short, short_path.parent, (int(meta["upright_width"]), int(meta["upright_height"])), short_path.parent / "heads.json")
+    except (OSError, json.JSONDecodeError, short_plan.ShortPlanError) as problem:
+        print(f"ERROR in {short_path.name}: {problem}", file=sys.stderr)
+        return 2
+    plan_path = Path(args.plan).expanduser().resolve() if args.plan else short_path.with_name("edit-plan.json")
+    plan_path.write_text(json.dumps(plan, indent=1, ensure_ascii=False), encoding="utf-8")
+    print(short_plan.table(plan))
+    print(f"-> {plan_path}\nThe check:", flush=True)
+    return cmd_validate_plan(argparse.Namespace(plan=str(plan_path), assets_dir=None, skip_file_check=args.skip_file_check))
+
+
 def cmd_validate_plan(args: argparse.Namespace) -> int:
+    from qa import whisper_problem
+    from checked import check
     from schema import load_plan, validate_plan
 
     plan_path = Path(args.plan).expanduser().resolve()
@@ -260,13 +335,14 @@ def cmd_validate_plan(args: argparse.Namespace) -> int:
 
     plan = load_plan(plan_path)
     assets_dir = Path(args.assets_dir).expanduser().resolve() if args.assets_dir else None
-    res = validate_plan(plan, plan_path.parent, assets_dir=assets_dir, check_files=not args.skip_file_check)
+    res = validate_plan(plan, plan_path.parent, assets_dir=assets_dir, check_files=False) if args.skip_file_check else check(plan, plan_path.parent, assets_dir)
+    later = None if args.skip_file_check else whisper_problem()
 
     payload = {
         "ok": res.ok,
         "plan": str(plan_path),
         "summary": res.summary,
-        "warnings": res.warnings,
+        "warnings": [*res.warnings, *([f"The render will not start here: {later}"] if later else [])],
         "errors": res.errors,
     }
     print(json.dumps(payload, indent=2, ensure_ascii=False))
@@ -274,8 +350,10 @@ def cmd_validate_plan(args: argparse.Namespace) -> int:
 
 
 def cmd_preview_sheet(args: argparse.Namespace) -> int:
-    from qa import _default_preview_picks, evaluate_safe_area, stitch_preview_tiles
-    from schema import load_plan, validate_plan
+    from qa import _default_preview_picks, evaluate_safe_area, spread_picks, stitch_preview_tiles
+    from checked import check
+    from schema import load_plan
+    from first_pictures import SceneFlashes
     from spine import build_and_render, run_cmd
 
     plan_path = Path(args.plan).expanduser().resolve()
@@ -286,7 +364,7 @@ def cmd_preview_sheet(args: argparse.Namespace) -> int:
     plan = load_plan(plan_path)
     assets_dir = Path(args.assets_dir).expanduser().resolve() if args.assets_dir else None
 
-    val = validate_plan(plan, plan_path.parent, assets_dir=assets_dir, check_files=True)
+    val = check(plan, plan_path.parent, assets_dir)
     if not val.ok:
         print("VALIDATION FAILED: aborting preview sheet:", file=sys.stderr)
         for err in val.errors:
@@ -296,13 +374,11 @@ def cmd_preview_sheet(args: argparse.Namespace) -> int:
     out_dir = Path(args.out).expanduser().resolve()
     out_dir.mkdir(parents=True, exist_ok=True)
 
-    prep = build_and_render(
-        plan=plan,
-        plan_dir=plan_path.parent,
-        workdir=out_dir,
-        assets_dir=assets_dir,
-        preview_only=True,
-    )
+    try:
+        prep = build_and_render(plan=plan, plan_dir=plan_path.parent, workdir=out_dir, assets_dir=assets_dir, preview_only=True)
+    except SceneFlashes as flash:
+        print(f"ERROR: {flash}", file=sys.stderr)
+        return 1
     eff_plan = prep["effective_plan"]
     tmap = prep["timeline_map"]
     fps = int(eff_plan.get("fps", 30))
@@ -316,7 +392,7 @@ def cmd_preview_sheet(args: argparse.Namespace) -> int:
     qa_cfg = eff_plan.get("qa") or {}
     raw_picks = qa_cfg.get("preview_picks")
     if isinstance(raw_picks, list) and len(raw_picks) >= 1:
-        picks = [(float(p[0]), str(p[1])) for p in raw_picks[:12]]
+        picks = [(float(p[0]), str(p[1])) for p in spread_picks(raw_picks, MOST_STILLS)]
     else:
         picks = _default_preview_picks(eff_plan, dur_s)
 
@@ -327,8 +403,8 @@ def cmd_preview_sheet(args: argparse.Namespace) -> int:
     reel_dir = prep["reel_dir"]
     props_path = prep["reel_props_path"]
 
-    tile_entries: list[tuple[Path, float, str]] = []
-    for idx, (ts, label) in enumerate(picks):
+    def draw_still(job: tuple[int, tuple[float, str]]) -> tuple[Path, float, str]:
+        idx, (ts, label) = job
         frame_num = max(0, min(total_frames - 1, int(round(ts * fps))))
         out_tile = tiles_dir / f"still_{idx + 1:02d}_f{frame_num}.png"
         run_cmd(
@@ -339,7 +415,10 @@ def cmd_preview_sheet(args: argparse.Namespace) -> int:
             ],
             cwd=reel_dir,
         )
-        tile_entries.append((out_tile, ts, label))
+        return out_tile, ts, label
+
+    with ThreadPoolExecutor(max_workers=4) as pool:  # four browsers at a time keeps the Mac usable
+        tile_entries = list(pool.map(draw_still, enumerate(picks)))
 
     name = str(eff_plan["name"])
     title_prefix = str(eff_plan.get("title") or name)
@@ -359,8 +438,11 @@ def cmd_preview_sheet(args: argparse.Namespace) -> int:
 
 
 def cmd_render(args: argparse.Namespace) -> int:
-    from qa import run_qa
-    from schema import load_plan, validate_plan
+    import notes
+    from qa import whisper_problem
+    from checked import check
+    from schema import load_plan
+    from first_pictures import SceneFlashes
     from spine import build_and_render
 
     plan_path = Path(args.plan).expanduser().resolve()
@@ -372,7 +454,7 @@ def cmd_render(args: argparse.Namespace) -> int:
     assets_dir = Path(args.assets_dir).expanduser().resolve() if args.assets_dir else None
 
     # Fail-fast validation before spending any render time
-    val = validate_plan(plan, plan_path.parent, assets_dir=assets_dir, check_files=True)
+    val = check(plan, plan_path.parent, assets_dir)
     if not val.ok:
         print("VALIDATION FAILED: aborting before render:", file=sys.stderr)
         for err in val.errors:
@@ -380,31 +462,73 @@ def cmd_render(args: argparse.Namespace) -> int:
         return 1
     for w in val.warnings:
         print(f"[warn] {w}", flush=True)
+    no_transcript = whisper_problem()
+    if no_transcript:
+        print(f"ERROR: the finished video could not be checked. {no_transcript}", file=sys.stderr)
+        return 2
 
     out_dir = Path(args.out).expanduser().resolve()
     out_dir.mkdir(parents=True, exist_ok=True)
     freeze_dir = Path(args.freeze_dir).expanduser().resolve() if args.freeze_dir else None
 
-    render_res = build_and_render(
-        plan=plan,
-        plan_dir=plan_path.parent,
-        workdir=out_dir,
-        assets_dir=assets_dir,
-        concurrency=args.concurrency,
-        crf=args.crf,
-    )
+    try:
+        render_res = build_and_render(plan=plan, plan_dir=plan_path.parent, workdir=out_dir, assets_dir=assets_dir, concurrency=args.concurrency, crf=args.crf)
+    except SceneFlashes as flash:
+        print(f"ERROR: {flash}", file=sys.stderr)
+        return 1
 
-    qa_report = run_qa(
-        mp4_path=render_res["final_mp4"],
-        timeline_map_path=render_res["timeline_map_path"],
-        plan=render_res.get("effective_plan") or plan,
-        out_dir=out_dir,
-        freeze_dir=freeze_dir,
-    )
+    rendered = render_res.get("effective_plan") or plan
+    timeline = out_dir / RENDERED_TIMELINE  # a later preview writes over the one in work/
+    shutil.copyfile(render_res["timeline_map_path"], timeline)
+    notes.write(out_dir / RENDERED_NOTE, {
+        "asked": _picture_and_sound(plan), "effective_plan": rendered, "mp4": str(render_res["final_mp4"]), "timeline_map": str(timeline),
+        "sha256": {"mp4": notes.fingerprint(render_res["final_mp4"]), "timeline_map": notes.fingerprint(timeline)}})
+    return _final_check(rendered, render_res["final_mp4"], timeline, out_dir, freeze_dir)
+
+
+def _picture_and_sound(plan: dict[str, Any]) -> dict[str, Any]:
+    """The plan without the settings of the check."""
+    return {key: value for key, value in plan.items() if key != "qa"}
+
+
+def cmd_check_again(args: argparse.Namespace) -> int:
+    """The final check alone, on the video of the last render. For a changed setting of the check, never for a changed picture or sound."""
+    import notes
+    from checked import check
+    from schema import load_plan
+
+    out_dir, plan_path = Path(args.out).expanduser().resolve(), Path(args.plan).expanduser().resolve()
+    note, plan = notes.read(out_dir / RENDERED_NOTE), load_plan(plan_path)
+    if note is None:
+        print(f"ERROR: nothing was rendered into {out_dir} yet.", file=sys.stderr)
+        return 2
+    changed = [name for name in ("mp4", "timeline_map") if not Path(note[name]).is_file() or (note.get("sha256") or {}).get(name) != notes.fingerprint(Path(note[name]))]
+    if changed:
+        print(f"ERROR: {' and '.join(Path(note[name]).name for name in changed)} is not what the last render made. Render again.", file=sys.stderr)
+        return 1
+    allowed = check(plan, plan_path.parent, Path(args.assets_dir).expanduser().resolve() if args.assets_dir else None)
+    if not allowed.ok:
+        print("ERROR: the plan check refuses this plan:\n" + "\n".join(f"  - {error}" for error in allowed.errors), file=sys.stderr)
+        return 1
+    if json.loads(json.dumps(_picture_and_sound(plan))) != note["asked"]:
+        print("ERROR: the plan has changed in more than its qa settings since the render. Render again.", file=sys.stderr)
+        return 1
+    freeze_dir = Path(args.freeze_dir).expanduser().resolve() if args.freeze_dir else None
+    return _final_check({**note["effective_plan"], "qa": plan.get("qa") or {}}, Path(note["mp4"]), Path(note["timeline_map"]), out_dir, freeze_dir)
+
+
+def _final_check(plan: dict[str, Any], mp4: Path, timeline_map: Path, out_dir: Path, freeze_dir: Path | None) -> int:
+    from qa import run_qa
+    from spine import SDR_FOLDER
+
+    qa_report = run_qa(mp4_path=mp4, timeline_map_path=timeline_map, plan=plan, out_dir=out_dir, freeze_dir=freeze_dir)
+    if qa_report["passed"]:
+        shutil.rmtree(out_dir / "work" / SDR_FOLDER, ignore_errors=True)  # gigabytes, rebuilt in seconds
 
     summary = {
         "status": qa_report["status"],
         "checks": qa_report["checks"],
+        "warnings": qa_report["warnings"],
         "mp4": qa_report["mp4"],
         "frozen_mp4": qa_report["frozen_mp4"],
         "preview_png": qa_report["preview_png"],
@@ -417,6 +541,7 @@ def cmd_render(args: argparse.Namespace) -> int:
         "longest_silence_ms": qa_report["longest_silence_ms"],
         "longest_silence_window_s": qa_report["longest_silence_window_s"],
         "safe_area": qa_report.get("safe_area"),
+        "caption_opacity": qa_report.get("caption_opacity"),
         "cuts": [
             {
                 "cut": c["cut"],
@@ -446,13 +571,18 @@ def build_parser() -> argparse.ArgumentParser:
     p_probe.add_argument("--input", required=True, help="Path to raw video (.mov/.mp4)")
     p_probe.add_argument("--out", required=True, help="Output working directory")
     p_probe.add_argument("--language", default="en", help="Whisper language code (default: en for Romanized captions)")
-    p_probe.add_argument("--prompt", default="", help="Optional Whisper domain initial_prompt")
+    p_probe.add_argument("--prompt", default="", help="Words to expect. Leave it out: with his script as a prompt Whisper leaves out lines")
     p_probe.add_argument("--frames", type=int, default=9, help="Frames in intake-grid.png (6..9, default 9)")
 
-    p_val = sub.add_parser("validate-plan", help="Fail-fast schema, asset, timing & banned-term validation (< 1s)")
+    p_make = sub.add_parser("make-plan", help="Turn a short plan (lines, words, clips) into the full edit-plan.json and check it. See SHORT-PLAN.md")
+    p_make.add_argument("--short", required=True, help="Path to the short plan")
+    p_make.add_argument("--plan", default=None, help="Where to write the full plan (default: edit-plan.json beside the short plan)")
+    p_make.add_argument("--skip-file-check", action="store_true", help="Check on paper only")
+
+    p_val = sub.add_parser("validate-plan", help="Check the plan and everything it points to, in seconds: words, places, cuts, clip lengths, faces, sound")
     p_val.add_argument("--plan", required=True, help="Path to edit-plan.json")
     p_val.add_argument("--assets-dir", default=None, help="Optional base directory for relative source/broll paths")
-    p_val.add_argument("--skip-file-check", action="store_true", help="Skip checking whether asset files exist on disk")
+    p_val.add_argument("--skip-file-check", action="store_true", help="Check the plan on paper only: no files are opened, so clips, faces and sound are not looked at")
 
     p_prev = sub.add_parser("preview-sheet", help="Prep spine/B-roll and render large preview sheet PNG via Remotion stills before full render")
     p_prev.add_argument("--plan", required=True, help="Path to edit-plan.json")
@@ -467,6 +597,12 @@ def build_parser() -> argparse.ArgumentParser:
     p_ren.add_argument("--freeze-dir", default=None, help="If QA passes, copy final MP4 here as <name>-<8sha>.mp4 with chmod 444")
     p_ren.add_argument("--concurrency", type=int, default=2, help="Remotion render concurrency (default: 2)")
     p_ren.add_argument("--crf", type=int, default=18, help="Final H.264 CRF quality (default: 18)")
+
+    p_again = sub.add_parser("check-again", help="Repeat only the final check of the last render, after a change of the plan's qa settings")
+    p_again.add_argument("--plan", required=True, help="Path to edit-plan.json")
+    p_again.add_argument("--out", required=True, help="Output working directory of the render")
+    p_again.add_argument("--assets-dir", default=None, help="As in render")
+    p_again.add_argument("--freeze-dir", default=None, help="As in render")
     return p
 
 
@@ -477,16 +613,20 @@ def main() -> int:
 
     parser = build_parser()
     args = parser.parse_args()
-    _ensure_venv_if_needed(args.command)
+    _ensure_venv_if_needed(args)
 
     if args.command == "probe-transcribe":
         return cmd_probe_transcribe(args)
+    if args.command == "make-plan":
+        return cmd_make_plan(args)
     if args.command == "validate-plan":
         return cmd_validate_plan(args)
     if args.command == "preview-sheet":
         return cmd_preview_sheet(args)
     if args.command == "render":
         return cmd_render(args)
+    if args.command == "check-again":
+        return cmd_check_again(args)
     return 2
 
 

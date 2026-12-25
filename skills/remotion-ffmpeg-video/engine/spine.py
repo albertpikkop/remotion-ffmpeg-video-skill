@@ -1,24 +1,44 @@
 """Deterministic A-roll spine builder, B-roll prep, Remotion render, and final bt709 mux."""
 from __future__ import annotations
 
+import hashlib
 import json
-import re
+import math
 import shutil
 import subprocess
 from pathlib import Path
 from typing import Any
 
-from audio_cuts import (
-    compute_rms_db,
-    crossfade_pcm_segments,
-    extract_mono_f32,
-    extract_mono_segment_f32,
-    remap_plan_to_timeline,
-    tighten_pieces_from_waveform,
-)
+import cut_plan
+import end_card
+import faces
+import headline_panel
+import ink_choice
+import sound
+import first_pictures
+from color_convert import ONLY_ON_A_MAC, apple_converter_available, convert_to_sdr
 from privacy_blur import run_privacy_blur
 from remotion_env import prepare_remotion_workspace
-from schema import compute_timeline, is_valid_crop_coord, is_valid_slug, map_timeline_to_source, resolve_asset_path
+from still_screen import take_text_off
+from schema import (
+    caption_top,
+    compute_timeline,
+    is_valid_crop_coord,
+    is_valid_slug,
+    map_timeline_to_source,
+    resolve_asset_path,
+)
+
+ENGINE_DIR = Path(__file__).resolve().parent
+SDR_FOLDER = "sdr"  # full-size converted copies inside work/, removed again once a render passes
+MAX_COPY_FPS = 120
+# Rendered frames are full range; the 10-bit step rounds instead of cutting off, so brand colours stay where they are.
+FINAL_COLOR_FILTER = (
+    "scale=in_range=full:out_color_matrix=bt709:out_range=tv:flags=bicubic+accurate_rnd+full_chroma_int,"
+    "format=yuv420p10le,format=yuv420p"
+)
+
+HDR_RUN_UP_S = 0.5
 
 
 def run_cmd(cmd: list[str], cwd: Path | None = None) -> tuple[str, str]:
@@ -29,6 +49,29 @@ def run_cmd(cmd: list[str], cwd: Path | None = None) -> tuple[str, str]:
             f"STDERR:\n{res.stderr[-2500:]}\nSTDOUT:\n{res.stdout[-1000:]}"
         )
     return res.stdout, res.stderr
+
+
+def _recipe(parts: list[Any], inputs: list[Path]) -> str:
+    """Fingerprint of everything that decides how a prepared clip looks: settings, input files, engine code."""
+    files = [f"{p}|{p.stat().st_size}|{p.stat().st_mtime_ns}" for p in inputs]
+    code = [
+        hashlib.sha256((ENGINE_DIR / name).read_bytes()).hexdigest()
+        for name in ("spine.py", "color_convert.py", "hdr_to_sdr.swift", "privacy_blur.py", "matte.swift", "still_screen.py")
+    ]
+    return hashlib.sha256(json.dumps([parts, files, code, apple_converter_available()], default=str).encode("utf-8")).hexdigest()
+
+
+def _already_made(clip: Path, recipe: str) -> bool:
+    """True when the clip on disk came from exactly this recipe, so a text-only change re-uses it."""
+    note = clip.with_name(f"{clip.name}.recipe")
+    if clip.is_file() and clip.stat().st_size > 0 and note.is_file() and note.read_text(encoding="utf-8") == recipe:
+        return True
+    note.unlink(missing_ok=True)
+    return False
+
+
+def _mark_made(clip: Path, recipe: str) -> None:
+    clip.with_name(f"{clip.name}.recipe").write_text(recipe, encoding="utf-8")
 
 
 def _parse_fps(rate_str: str | None) -> float:
@@ -106,48 +149,30 @@ def probe_video(path: Path) -> dict[str, Any]:
     }
 
 
-def _find_quiet_room_tone_window(raw_path: Path, dur_s: float, win_s: float = 0.24) -> tuple[float, float]:
-    """Find the quietest contiguous room-tone slice in raw audio using a 10ms RMS envelope."""
-    import numpy as np
+def colour_note(info: dict[str, Any]) -> str:
+    """For an HD clip that does not say how its colours are stored: a note that they are what every HD clip has (bt709).
 
-    raw_bytes = subprocess.check_output([
-        "ffmpeg", "-v", "error", "-i", str(raw_path),
-        "-map", "0:a:0", "-vn", "-ac", "1", "-ar", "16000", "-f", "f32le", "-",
-    ])
-    x = np.frombuffer(raw_bytes, dtype=np.float32)
-    step = 160  # 10ms
-    n = len(x) // step
-    if n < 30:
-        return (0.0, min(win_s, max(0.05, dur_s)))
-    rms = np.sqrt(np.mean(x[: n * step].reshape(n, step) ** 2, axis=1) + 1e-12)
-    win_steps = max(10, int(round(win_s * 100)))
-    # Exclude first/last 0.15s edge clicks
-    lo = min(15, n // 4)
-    hi = max(lo + win_steps + 1, n - 15)
-    best_i = lo
-    best_val = float("inf")
-    for i in range(lo, hi - win_steps):
-        val = float(np.max(rms[i : i + win_steps]))
-        if val < best_val:
-            best_val = val
-            best_i = i
-    t0 = round(best_i / 100.0, 3)
-    t1 = round((best_i + win_steps) / 100.0, 3)
-    return (t0, t1)
+    Without it ffmpeg takes the old TV standard for granted and moves every colour. Nothing in the picture is changed, a
+    clip that does say it keeps its own note, and small clips (SD) are left alone: the old standard is right for them.
+    """
+    short, long = sorted((info["width"], info["height"]))
+    told = {"colorspace": info["color_space"], "color_primaries": info["color_primaries"], "color_trc": info["color_transfer"]}
+    silent = [key for key, value in told.items() if value in (None, "", "unknown", "unspecified")]
+    others = {value for key, value in told.items() if key not in silent}
+    if info["is_hdr"] or not silent or others - {"bt709"} or not (long >= 1280 or short > 576):
+        return ""
+    return "setparams=" + ":".join(f"{key}=bt709" for key in silent)
 
 
 def _build_aroll_vf(
     width: int,
     height: int,
     fps: int,
-    is_hdr: bool,
-    crop: dict[str, Any] | None,
-    unsharp: bool,
-    grade: dict[str, Any],
+    crop: dict[str, Any] | None = None,
+    note: str = "",
 ) -> str:
-    filters: list[str] = []
-    if is_hdr:
-        filters.append("colorspace=all=bt709:iall=bt2020:fast=0")
+    """Filter chain for one talking piece: size and frame rate only. The colours stay as they were filmed. note: see colour_note."""
+    filters: list[str] = [note] if note else []
     if crop is not None:
         if not is_valid_crop_coord(crop.get("x")) or not is_valid_crop_coord(crop.get("y")):
             raise ValueError(f"Disallowed FFmpeg crop coordinate expression: {crop!r}")
@@ -165,13 +190,6 @@ def _build_aroll_vf(
         filters.append(
             f"scale={width}:{height}:force_original_aspect_ratio=increase:flags=lanczos,crop={width}:{height}"
         )
-    if unsharp:
-        filters.append("unsharp=5:5:0.45:5:5:0.0")
-    contrast = float(grade.get("contrast", 1.06))
-    saturation = float(grade.get("saturation", 1.08))
-    gamma = float(grade.get("gamma", 0.95))
-    if abs(contrast - 1.0) > 1e-3 or abs(saturation - 1.0) > 1e-3 or abs(gamma - 1.0) > 1e-3:
-        filters.append(f"eq=contrast={contrast:.3f}:saturation={saturation:.3f}:gamma={gamma:.3f}")
     filters.append(f"setsar=1,format=yuv420p,fps={fps}")
     return ",".join(filters)
 
@@ -187,29 +205,77 @@ def _prepare_broll_clip(
     max_in_s: float | None = None,
     focus_x: float = 0.5,
     focus_y: float = 0.5,
+    blur_regions: list[dict[str, Any]] | None = None,
+    sdr_dir: Path | None = None,
 ) -> None:
     info = probe_video(src)
+    if info["is_hdr"]:
+        # Keep every frame the phone filmed: a 60 fps clip slowed to half speed needs all 60
+        copy_fps = min(MAX_COPY_FPS, max(fps, math.ceil(float(info["fps"]) - 0.01)))
+        begin = float(start_s or 0.0)
+        at_the_start = begin < 1 / copy_fps  # nothing lies before it: then the second picture stands in for the first
+        begin = max(begin, 1 / copy_fps)
+        room = max(0.1, float(info["duration_s"]) - begin)
+        window = room if max_in_s is None or max_in_s <= 0 else min(float(max_in_s), room)
+        # Where Apple's converter starts inside a recording its first frame is far too light: it starts earlier, and that part is dropped
+        early = min(begin, HDR_RUN_UP_S)
+        sdr = convert_to_sdr(src, sdr_dir or dst.with_name(f"{dst.stem}-sdr"), copy_fps, begin - early, window + early + 2 / copy_fps)
+        if sdr is None:
+            raise RuntimeError(f"{src.name} {ONLY_ON_A_MAC}")
+        src, start_s = sdr, early - 0.25 / copy_fps  # a quarter of a frame, so that rounding never skips one
+    note = colour_note(info)
     fx = max(0.0, min(1.0, float(focus_x)))
     fy = max(0.0, min(1.0, float(focus_y)))
-    vf_parts: list[str] = []
-    if info["is_hdr"]:
-        vf_parts.append("colorspace=all=bt709:iall=bt2020:fast=0")
-    vf_parts.extend([
+    vf_parts = [
+        *([note] if note else []),
         f"setpts=PTS/{speed:.4f}",
         f"fps={fps}",
+        *(["tpad=start=1:start_mode=clone"] if info["is_hdr"] and at_the_start else []),
         f"scale={width}:{height}:force_original_aspect_ratio=increase:flags=lanczos",
         f"crop={width}:{height}:(iw-{width})*{fx:.4f}:(ih-{height})*{fy:.4f}",
         "setsar=1",
         "format=yuv420p",
-    ])
+    ]
     cmd = ["ffmpeg", "-v", "error", "-y"]
     if start_s is not None and start_s > 0:
         cmd += ["-ss", f"{start_s:.4f}"]
     if max_in_s is not None and max_in_s > 0:
         cmd += ["-t", f"{max_in_s:.4f}"]
+
+    clean_regions: list[tuple[int, int, int, int, float]] = []
+    for br in (blur_regions or []):
+        if not isinstance(br, dict):
+            continue
+        rx = max(0, min(width - 2, int(br.get("x", 0))))
+        ry = max(0, min(height - 2, int(br.get("y", 0))))
+        rx -= rx % 2
+        ry -= ry % 2
+        rw = max(2, min(width - rx, int(br.get("w", 0))))
+        rh = max(2, min(height - ry, int(br.get("h", 0))))
+        rw = max(2, (rw // 2) * 2)
+        rh = max(2, (rh // 2) * 2)
+        sig = max(2.0, min(80.0, float(br.get("sigma", 24.0))))
+        clean_regions.append((rx, ry, rw, rh, sig))
+
+    if clean_regions:
+        graph = [f"[0:v]{','.join(vf_parts)}[b0]"]
+        for r_idx, (rx, ry, rw, rh, sig) in enumerate(clean_regions):
+            graph.append(f"[b{r_idx}]split=2[m{r_idx}][r{r_idx}]")
+            graph.append(f"[r{r_idx}]crop={rw}:{rh}:{rx}:{ry},gblur=sigma={sig:.1f}:steps=2[bl{r_idx}]")
+            graph.append(f"[m{r_idx}][bl{r_idx}]overlay={rx}:{ry}[b{r_idx + 1}]")
+        graph.append(f"[b{len(clean_regions)}]format=yuv420p[vout]")
+        cmd += [
+            "-i", str(src), "-an",
+            "-filter_complex", ";".join(graph),
+            "-map", "[vout]",
+        ]
+    else:
+        cmd += [
+            "-i", str(src), "-an",
+            "-vf", ",".join(vf_parts),
+        ]
+
     cmd += [
-        "-i", str(src), "-an",
-        "-vf", ",".join(vf_parts),
         "-c:v", "libx264", "-preset", "fast", "-crf", "14",
         "-pix_fmt", "yuv420p",
         "-color_primaries", "bt709", "-color_trc", "bt709", "-colorspace", "bt709",
@@ -250,39 +316,26 @@ def build_and_render(
     raw_path = resolve_asset_path(str(src_cfg["path"]), plan_dir, assets_dir)
     src_info = probe_video(raw_path)
 
-    hdr_mode = src_cfg.get("hdr", "auto")
-    is_hdr = src_info["is_hdr"] if hdr_mode == "auto" else bool(hdr_mode)
-    grade = src_cfg.get("color_grade") or {}
-    audio_cfg = src_cfg.get("audio_polish") or {}
-    pt_cfg = src_cfg.get("pause_tightening") or plan.get("pause_tightening") or {}
+    sdr_dir = work / SDR_FOLDER
+    video_path = raw_path
+    if src_info["is_hdr"]:  # the file itself says what it is, not the plan
+        sdr_path = convert_to_sdr(raw_path, sdr_dir, fps)
+        if sdr_path is None:
+            raise RuntimeError(f"{raw_path.name} {ONLY_ON_A_MAC}")
+        video_path = sdr_path
+    note = colour_note(src_info)
 
-    orig_timeline = compute_timeline(plan)
-    effective_plan = plan
-    pause_tightening_report: list[dict[str, Any]] = []
-    if isinstance(pt_cfg, dict) and pt_cfg.get("enabled", False):
-        src_16k = extract_mono_f32(raw_path, sample_rate=16000)
-        rms_db, floor_db = compute_rms_db(src_16k, sample_rate=16000, frame_ms=10)
-        tightened_pieces, pause_tightening_report = tighten_pieces_from_waveform(
-            pieces=plan["pieces"],
-            rms_db=rms_db,
-            floor_db=floor_db,
-            fps=fps,
-            config=pt_cfg,
-            source_duration_s=src_info["duration_s"],
-        )
-        tight_plan_tmp = dict(plan)
-        tight_plan_tmp["pieces"] = tightened_pieces
-        timeline = compute_timeline(tight_plan_tmp)
-        effective_plan = remap_plan_to_timeline(plan, orig_timeline, timeline, tightened_pieces)
-        saved_s = round(orig_timeline["total_seconds"] - timeline["total_seconds"], 3)
+    effective_plan, timeline, pause_tightening_report = cut_plan.cut(plan, raw_path, src_info["duration_s"])
+    card_logo = end_card.logo_path(effective_plan)
+    effective_plan = end_card.with_logo_size(effective_plan, resolve_asset_path(card_logo, plan_dir, assets_dir) if card_logo else None)
+    if pause_tightening_report:
+        saved_s = compute_timeline(plan)["total_seconds"] - timeline["total_seconds"]
         splits = sum(len(r.get("internal_pauses_split") or []) for r in pause_tightening_report)
         print(
-            f"[pause-tighten] {len(plan['pieces'])} -> {len(tightened_pieces)} pieces "
+            f"[pause-tighten] {len(plan['pieces'])} -> {len(timeline['pieces'])} pieces "
             f"({splits} internal pause splits, trimmed {saved_s:.3f}s dead air)",
             flush=True,
         )
-    else:
-        timeline = orig_timeline
 
     total_frames = timeline["total_frames"]
     total_s = timeline["total_seconds"]
@@ -291,47 +344,31 @@ def build_and_render(
 
     print(
         f"[spine] Building {name}: {len(timeline['pieces'])} pieces, {total_frames}f ({total_s:.3f}s) "
-        f"@ {fps}fps | HDR->SDR={is_hdr}",
+        f"@ {fps}fps | HDR source={src_info['is_hdr']}, Apple conversion={video_path != raw_path}, colours as filmed",
         flush=True,
     )
 
-    import numpy as np
-
-    sr_audio = 48000
-    xfade_ms = float(audio_cfg.get("crossfade_ms", 20.0))
-    xfade_samples = int(round(max(0.0, min(60.0, xfade_ms)) * (sr_audio / 1000.0)))
-    pre_h_samples = xfade_samples // 2
-    post_h_samples = xfade_samples - pre_h_samples
-    pre_h_s = pre_h_samples / float(sr_audio)
-    post_h_s = post_h_samples / float(sr_audio)
-
     vlist: list[str] = []
-    audio_segments: list[np.ndarray] = []
-
     seen_pids: set[str] = set()
-    num_pieces = len(timeline["pieces"])
-    for idx, p in enumerate(timeline["pieces"]):
+    for p in timeline["pieces"]:
         if not is_valid_slug(p["id"]) or p["id"] in seen_pids:
             raise ValueError(f"Invalid or duplicate piece id: {p['id']!r}")
         seen_pids.add(p["id"])
-        dur = p["frames"] / fps
         vout = work / f"{p['id']}_v.mp4"
         vf = _build_aroll_vf(
             width=width,
             height=height,
             fps=fps,
-            is_hdr=is_hdr,
             crop=p.get("crop"),
-            unsharp=p.get("unsharp", False),
-            grade=grade,
+            note=note,
         )
 
         # Piece-by-piece ffmpeg (-ss/-to BEFORE -i for frame-accurate fast seek)
-        run_cmd([
+        piece_cmd = [
             "ffmpeg", "-v", "error", "-y",
             "-ss", f"{p['src_start']:.6f}",
             "-to", f"{p['src_end'] + 0.15:.6f}",
-            "-i", str(raw_path),
+            "-i", str(video_path),
             "-map", "0:v:0", "-an",
             "-vf", vf,
             "-frames:v", str(p["frames"]),
@@ -340,82 +377,36 @@ def build_and_render(
             "-color_primaries", "bt709", "-color_trc", "bt709", "-colorspace", "bt709",
             "-map_metadata", "-1",
             str(vout),
-        ])
+        ]
+        piece_recipe = _recipe(piece_cmd, [raw_path])
+        if not _already_made(vout, piece_recipe):
+            run_cmd(piece_cmd, cwd=work)
+            _mark_made(vout, piece_recipe)
         nf_out, _ = run_cmd([
-            "ffprobe", "-v", "error", "-count_frames", "-select_streams", "v:0",
-            "-show_entries", "stream=nb_read_frames", "-of", "csv=p=0", str(vout),
+            "ffprobe", "-v", "error", "-count_packets", "-select_streams", "v:0",  # one packet is one picture, and nothing has to be drawn
+            "-show_entries", "stream=nb_read_packets", "-of", "csv=p=0", str(vout),
         ])
         nf = int(nf_out.strip().rstrip(","))
         if nf != p["frames"]:
             raise RuntimeError(f"Piece {p['id']} frame count mismatch: got {nf}, expected {p['frames']}")
         vlist.append(f"file '{vout.name}'")
 
-        # Extract audio with symmetric crossfade handles (0-sample A/V drift across joins)
-        has_prev = idx > 0
-        has_next = (idx < num_pieces - 1) or (end_hold_frames > 0)
-        seg_pre_s = pre_h_s if has_prev else 0.0
-        seg_post_s = post_h_s if has_next else 0.0
-        nom_samples = int(round(dur * sr_audio))
-        want_samples = nom_samples + (pre_h_samples if has_prev else 0) + (post_h_samples if has_next else 0)
-        seg_pcm = extract_mono_segment_f32(
-            raw_path,
-            start_s=p["src_start"] - seg_pre_s,
-            dur_s=want_samples / float(sr_audio),
-            sample_rate=sr_audio,
-        )
-        if len(seg_pcm) < want_samples:
-            seg_pcm = np.pad(seg_pcm, (0, want_samples - len(seg_pcm)))
-        else:
-            seg_pcm = seg_pcm[:want_samples]
-        audio_segments.append(seg_pcm)
         print(f"  piece {p['id']}: {p['src_start']:.3f}..{p['src_end']:.3f}s ({p['frames']}f)", flush=True)
-
-    # Room-tone end hold (with leading crossfade handle into final speech piece)
-    if end_hold_frames > 0:
-        rt_win = src_cfg.get("room_tone_window")
-        if isinstance(rt_win, (list, tuple)) and len(rt_win) == 2 and float(rt_win[1]) > float(rt_win[0]):
-            rt0, rt1 = float(rt_win[0]), float(rt_win[1])
-        else:
-            rt0, rt1 = _find_quiet_room_tone_window(raw_path, src_info["duration_s"])
-            print(f"  auto room-tone window: {rt0:.3f}..{rt1:.3f}s", flush=True)
-
-        tail_with_handle = tail_dur + (pre_h_s if num_pieces > 0 else 0.0)
-        seg_len = max(0.08, rt1 - rt0)
-        loop_samples = max(1024, int(round(seg_len * sr_audio)))
-        loop_count = max(2, int(tail_with_handle / seg_len) + 3)
-        fade_out_d = min(0.5, tail_dur * 0.6)
-        tail_wav = work / "tail_a.wav"
-        run_cmd([
-            "ffmpeg", "-v", "error", "-y",
-            "-ss", f"{rt0:.4f}", "-to", f"{rt1:.4f}", "-i", str(raw_path),
-            "-map", "0:a:0", "-vn",
-            "-af", (
-                f"aloop=loop={loop_count}:size={loop_samples},atrim=0:{tail_with_handle:.6f},"
-                f"afade=t=out:st={max(0.0, tail_with_handle - fade_out_d):.6f}:d={fade_out_d:.4f}"
-            ),
-            "-ar", str(sr_audio), "-ac", "1", "-c:a", "pcm_s24le",
-            str(tail_wav),
-        ])
-        tail_want = int(round(tail_dur * sr_audio)) + (pre_h_samples if num_pieces > 0 else 0)
-        tail_pcm = extract_mono_f32(tail_wav, sample_rate=sr_audio)
-        if len(tail_pcm) < tail_want:
-            tail_pcm = np.pad(tail_pcm, (0, tail_want - len(tail_pcm)))
-        else:
-            tail_pcm = tail_pcm[:tail_want]
-        audio_segments.append(tail_pcm)
 
     # Concat video spine
     (work / "vlist.txt").write_text("\n".join(vlist) + "\n", encoding="utf-8")
     pblur_cfg = plan.get("privacy_blur") or {}
     use_pblur = bool(pblur_cfg.get("enabled", False))
-    spine_pre_blur = work / "spine_unblurred.mp4" if use_pblur else public_dir / "spine.mp4"
+    screen_cfg = plan.get("still_screen") or {}
+    use_screen = bool(screen_cfg.get("enabled", False))
+    spine_pre_blur = work / "spine_unblurred.mp4" if use_pblur or use_screen else public_dir / "spine.mp4"
 
     concat_vf = (
         f"tpad=stop_mode=clone:stop_duration={tail_dur + 0.1:.3f},fps={fps}"
         if end_hold_frames > 0
         else f"fps={fps}"
     )
-    run_cmd([
+    join_cmd = [
         "ffmpeg", "-v", "error", "-y",
         "-f", "concat", "-safe", "0", "-i", str(work / "vlist.txt"),
         "-vf", concat_vf,
@@ -426,11 +417,17 @@ def build_and_render(
         "-map_metadata", "-1",
         "-movflags", "+faststart",
         str(spine_pre_blur),
-    ])
+    ]
+    spine_final = public_dir / "spine.mp4"
+    spine_recipe = _recipe([join_cmd, pblur_cfg, screen_cfg], [work / line.split("'")[1] for line in vlist])
+    remake = not _already_made(spine_final, spine_recipe)  # finding him in every frame takes minutes: not again for a change of words
+    if remake:
+        run_cmd(join_cmd)
+    else:
+        print("[spine] Re-using his picture (no cut and no blur changed)", flush=True)
 
     # Optional Apple Vision person-matte privacy blur strictly behind person
-    spine_final = public_dir / "spine.mp4"
-    if use_pblur:
+    if use_pblur and remake:
         run_privacy_blur(
             src_mp4=spine_pre_blur,
             dst_mp4=spine_final,
@@ -440,67 +437,26 @@ def build_and_render(
             height=height,
             fps=fps,
         )
-
-    # Join dry audio with centered equal-power crossfades + voice polish + two-pass -14.0 LUFS loudnorm
-    joined_pcm = crossfade_pcm_segments(
-        audio_segments,
-        crossfade_samples=xfade_samples,
-        edge_fade_samples=int(round(0.010 * sr_audio)),
-    )
-    target_total_samples = int(round(total_s * sr_audio))
-    if len(joined_pcm) < target_total_samples:
-        joined_pcm = np.pad(joined_pcm, (0, target_total_samples - len(joined_pcm)))
-    else:
-        joined_pcm = joined_pcm[:target_total_samples]
-
-    dry_wav = work / "dry_spine.wav"
-    proc = subprocess.run(
-        [
-            "ffmpeg", "-v", "error", "-y",
-            "-f", "f32le", "-ar", str(sr_audio), "-ac", "1", "-i", "pipe:0",
-            "-c:a", "pcm_s24le", str(dry_wav),
-        ],
-        input=joined_pcm.astype(np.float32).tobytes(),
-        capture_output=True,
-    )
-    if proc.returncode != 0:
-        raise RuntimeError(f"Failed writing crossfaded dry_spine.wav:\n{proc.stderr.decode('utf-8', 'ignore')[-2000:]}")
-
-    ch_wav = work / "ch_spine.wav"
-    if audio_cfg.get("enabled", True):
-        ch_filter = (
-            "highpass=f=85,"
-            "afftdn=nr=7:nf=-44:tn=1,"
-            "equalizer=f=240:t=q:w=1.2:g=-1.5,"
-            "equalizer=f=3600:t=q:w=1.4:g=1.8,"
-            "acompressor=threshold=-22dB:ratio=2.3:attack=8:release=140:makeup=2.2,"
-            "alimiter=limit=0.82:attack=3:release=60:level=false"
+    # Text on a screen behind him: known from one moment of the same recording without him, so no edge around him is guessed
+    if use_screen and remake:
+        first = timeline["pieces"][0]
+        look = _build_aroll_vf(width=width, height=height, fps=fps, crop=first.get("crop"), note=note)
+        take_text_off(
+            src=spine_pre_blur,
+            dst=spine_final,
+            empty_cmd=["-ss", f"{float(screen_cfg['empty_at']):.4f}", "-i", str(video_path), "-map", "0:v:0", "-an", "-vf", look, "-frames:v", "1"],
+            config=screen_cfg,
+            width=width,
+            height=height,
+            fps=fps,
+            frames=total_frames - end_hold_frames,
         )
-        run_cmd(["ffmpeg", "-v", "error", "-y", "-i", str(dry_wav), "-af", ch_filter, "-ar", "48000", "-c:a", "pcm_s24le", str(ch_wav)])
-    else:
-        ch_wav = dry_wav
+    if remake:
+        _mark_made(spine_final, spine_recipe)
 
-    target_i = float(audio_cfg.get("target_lufs", -14.0))
-    target_tp = float(audio_cfg.get("true_peak_db", -1.5))
-    target_lra = float(audio_cfg.get("lra", 9.0))
-    ln = f"loudnorm=I={target_i}:TP={target_tp}:LRA={target_lra}"
-    _, ln_err = run_cmd(["ffmpeg", "-hide_banner", "-nostats", "-i", str(ch_wav), "-af", ln + ":print_format=json", "-f", "null", "-"])
-    m = json.loads(ln_err[ln_err.rindex("{") : ln_err.rindex("}") + 1])
-
-    fade_out_end = min(0.5, max(0.05, tail_dur * 0.6)) if end_hold_frames > 0 else 0.05
-    second_af = (
-        f"{ln}:measured_I={m['input_i']}:measured_TP={m['input_tp']}:measured_LRA={m['input_lra']}"
-        f":measured_thresh={m['input_thresh']}:offset={m['target_offset']}:linear=true,"
-        f"aresample=48000,atrim=0:{total_s:.6f},afade=t=out:st={max(0.0, total_s - fade_out_end):.6f}:d={fade_out_end:.4f}"
-    )
-    final_wav = work / "final_audio.wav"
-    run_cmd(["ffmpeg", "-v", "error", "-y", "-i", str(ch_wav), "-af", second_af, "-ar", "48000", "-ac", "2", "-c:a", "pcm_s24le", str(final_wav)])
-
-    _, eb_err = run_cmd(["ffmpeg", "-hide_banner", "-nostats", "-i", str(final_wav), "-af", "ebur128=peak=true", "-f", "null", "-"])
-    eb_tail = eb_err[eb_err.rindex("Summary:") :]
-    integrated_lufs = float(re.search(r"I:\s+(-?[\d.]+) LUFS", eb_tail).group(1))
-    true_peak_dbfs = float(re.search(r"Peak:\s+(-?[\d.]+) dBFS", eb_tail).group(1))
-    print(f"[audio] Normalized: {integrated_lufs:.1f} LUFS, TP {true_peak_dbfs:.1f} dBFS", flush=True)
+    # His voice, joined, polished and set to its loudness: the same sound the plan check has measured
+    voice = sound.build(effective_plan, timeline, raw_path, src_info["duration_s"], work)
+    print(f"[audio] Normalized: {voice.lufs:.1f} LUFS, TP {voice.true_peak:.1f} dBFS", flush=True)
 
     # Prep referenced B-roll clips
     seen_bids: set[str] = set()
@@ -512,9 +468,16 @@ def build_and_render(
         bsrc = resolve_asset_path(str(b["path"]), plan_dir, assets_dir)
         bdst = clips_dir / f"{bid}.mp4"
         spd = float(b.get("speed", 0.7))
+        b_pblur = b.get("privacy_blur")
+        use_b_pblur = isinstance(b_pblur, dict) and bool(b_pblur.get("enabled", False))
+        prep_dst = (work / f"broll_raw_{bid}.mp4") if use_b_pblur else bdst
+        clip_recipe = _recipe([b, width, height, fps], [bsrc])
+        if _already_made(bdst, clip_recipe):
+            print(f"[broll] Re-using {bid}.mp4 (nothing about it changed)", flush=True)
+            continue
         _prepare_broll_clip(
             src=bsrc,
-            dst=bdst,
+            dst=prep_dst,
             speed=spd,
             width=width,
             height=height,
@@ -523,10 +486,30 @@ def build_and_render(
             max_in_s=float(b["max_in_s"]) if b.get("max_in_s") is not None else None,
             focus_x=float(b.get("focus_x", 0.5)),
             focus_y=float(b.get("focus_y", 0.5)),
+            blur_regions=b.get("blur_regions"),
+            sdr_dir=sdr_dir,
         )
-        print(f"[broll] Prepped {bid}.mp4 ({spd}x -> {fps}fps)", flush=True)
+        warning = first_pictures.look(prep_dst, bid, float(b.get("start_s") or 0.0), spd, fps)
+        if warning:
+            print(f"[warn] {warning}", flush=True)
+        if use_b_pblur:
+            pb_work = work / f"broll_pblur_{bid}"
+            pb_work.mkdir(parents=True, exist_ok=True)
+            run_privacy_blur(
+                src_mp4=prep_dst,
+                dst_mp4=bdst,
+                work_dir=pb_work,
+                config=b_pblur,
+                width=width,
+                height=height,
+                fps=fps,
+            )
+            print(f"[broll] Prepped {bid}.mp4 ({spd}x -> {fps}fps + person-matte blur)", flush=True)
+        else:
+            print(f"[broll] Prepped {bid}.mp4 ({spd}x -> {fps}fps)", flush=True)
+        _mark_made(bdst, clip_recipe)
 
-    # Optional: auto-extract ungraded raw clip for any raw_vs_edited_wipe shot
+    # Optional: auto-extract the raw stretch for any raw_vs_edited_wipe shot
     shots_for_props: list[dict[str, Any]] = []
     for idx, s in enumerate(effective_plan["shots"]):
         sc = dict(s)
@@ -535,19 +518,11 @@ def build_and_render(
             raw_clip_dst = clips_dir / f"{raw_clip_name}.mp4"
             src_t0 = map_timeline_to_source(float(sc["t0"]), timeline)
             dur_w = float(sc["t1"]) - float(sc["t0"])
-            vf_raw = _build_aroll_vf(
-                width=width,
-                height=height,
-                fps=fps,
-                is_hdr=is_hdr,
-                crop=None,
-                unsharp=False,
-                grade={"contrast": 1.0, "saturation": 1.0, "gamma": 1.0},
-            )
+            vf_raw = _build_aroll_vf(width=width, height=height, fps=fps, note=note)
             run_cmd([
                 "ffmpeg", "-v", "error", "-y",
                 "-ss", f"{src_t0:.4f}", "-t", f"{dur_w + 0.15:.4f}",
-                "-i", str(raw_path), "-map", "0:v:0", "-an",
+                "-i", str(video_path), "-map", "0:v:0", "-an",
                 "-vf", vf_raw,
                 "-frames:v", str(max(1, int(round(dur_w * fps)))),
                 "-c:v", "libx264", "-preset", "fast", "-crf", "14",
@@ -558,6 +533,15 @@ def build_and_render(
             ])
             sc["rawClip"] = raw_clip_name
         shots_for_props.append(sc)
+
+    # Is a face in a scene under the words of which the plan says nothing? The final check has to know
+    if headline_panel.is_enabled(effective_plan) and faces.available():
+        effective_plan = faces.look(effective_plan, faces.prepared(effective_plan, public_dir / "spine.mp4", clips_dir), check_boxes=False).plan
+
+    # Dark or light letters: looked up in the finished pieces of footage, for every page and for the logo in every shot
+    effective_plan = ink_choice.fill_in(effective_plan, public_dir / "spine.mp4", clips_dir)
+    for prepared, inked in zip(shots_for_props, effective_plan["shots"]):
+        prepared["logoInk"] = inked.get("logoInk", "light")
 
     # Copy optional brand_logo and end_cta logo assets into Remotion public/
     brand_logo_props: dict[str, Any] | None = None
@@ -578,14 +562,24 @@ def build_and_render(
             "borderRadius": int(brand_logo_cfg.get("border_radius", 0)),
         }
 
+    panel_logos: dict[str, str] = {}
+    panel_logo = (effective_plan.get("headline_panel") or {}).get("logo") if headline_panel.is_enabled(effective_plan) else None
+    for ink, key in (("light", "path"), ("dark", "dark_path")) if panel_logo else ():
+        logo_src = resolve_asset_path(str(panel_logo[key]), plan_dir, assets_dir)
+        panel_logos = {**panel_logos, ink: f"panel-logo-{ink}{logo_src.suffix.lower() or '.png'}"}
+        shutil.copy2(logo_src, public_dir / panel_logos[ink])
+
     end_cta_props: dict[str, Any] | None = None
     end_cta_cfg = effective_plan.get("end_cta")
     end_card_start_s: float | None = None
     if isinstance(end_cta_cfg, dict) and end_cta_cfg.get("enabled", True):
-        end_cta_props = dict(end_cta_cfg)
-        end_cta_props["mode"] = str(end_cta_cfg.get("mode", "top_card"))
+        # a card is on unless the plan switches it off, and the template draws only what says so itself
+        end_cta_props = {**{k: v for k, v in end_cta_cfg.items() if k != "logo_ratio"}, "enabled": True, "mode": str(end_cta_cfg.get("mode", "top_card")),
+                         **end_card.timing(effective_plan)}
         for snake_k, camel_k in (
             ("logo_width", "logoWidth"),
+            ("tagline_size", "taglineSize"),
+            ("title_size", "titleSize"),
             ("bg_color", "bgColor"),
             ("text_color", "textColor"),
             ("accent_color", "accentColor"),
@@ -642,11 +636,12 @@ def build_and_render(
         "brand_logo_enabled": brand_logo_props is not None,
         "memory_points_enabled": memory_points_props is not None,
         "memory_points_layout": memory_points_props["layout"] if memory_points_props else None,
+        "headline_panel_enabled": headline_panel.is_enabled(effective_plan),
         "end_card_start_s": end_card_start_s,
         "privacy_blur_enabled": use_pblur,
-        "audio_crossfade_ms": round(xfade_samples / (sr_audio / 1000.0), 2),
+        "audio_crossfade_ms": voice.crossfade_ms,
         "pause_tightening": pause_tightening_report,
-        "audio": {"integrated_lufs": integrated_lufs, "true_peak_dbfs": true_peak_dbfs},
+        "audio": {"integrated_lufs": voice.lufs, "true_peak_dbfs": voice.true_peak},
     }
     tmap_path = work / "timeline_map.json"
     tmap_path.write_text(json.dumps(timeline_map, indent=2), encoding="utf-8")
@@ -668,9 +663,9 @@ def build_and_render(
         "overlayMode": effective_plan.get("overlay_mode", "standard"),
         "brandLogo": brand_logo_props,
         "memoryPoints": memory_points_props,
-        "captionY": int(effective_plan.get("caption_y", 1255)),
+        "headlinePanel": headline_panel.panel_props(effective_plan, panel_logos),
+        "captionY": caption_top(effective_plan),
         "captionScale": float(effective_plan.get("caption_scale", 1.0)),
-        "captionStyle": str(effective_plan.get("caption_style", "pill")),
         "captionEmphasisScale": float(effective_plan.get("caption_emphasis_scale", 1.0)),
         "captionAnimation": str(effective_plan.get("caption_animation", "pop")),
         "captionWeight": int(effective_plan.get("caption_weight", 900)),
@@ -717,15 +712,15 @@ def build_and_render(
     run_cmd([
         "ffmpeg", "-v", "error", "-y",
         "-i", str(video_only),
-        "-i", str(final_wav),
+        "-i", str(voice.wav),
         "-map", "0:v:0", "-map", "1:a:0",
-        "-vf", "scale=in_range=full:out_range=tv,format=yuv420p",
+        "-vf", FINAL_COLOR_FILTER,
         "-c:v", "libx264", "-preset", "medium", "-crf", str(crf),
         "-profile:v", "high", "-pix_fmt", "yuv420p",
         "-color_range", "tv",
         "-color_primaries", "bt709", "-color_trc", "bt709", "-colorspace", "bt709",
         "-x264-params", "colorprim=bt709:transfer=bt709:colormatrix=bt709",
-        "-c:a", "aac", "-b:a", "192k", "-ar", "48000", "-ac", "2",
+        *sound.PACKED,
         "-shortest",
         "-map_metadata", "-1",
         "-movflags", "+faststart",

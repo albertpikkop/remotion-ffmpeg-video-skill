@@ -12,6 +12,9 @@ import {
   staticFile,
   useCurrentFrame,
 } from 'remotion';
+import {clipSrc} from './clips';
+import {SolidEndCard} from './EndCard';
+import {WallLayout} from './WallWords';
 import type {
   BrandLogoSpec,
   CaptionSpec,
@@ -23,7 +26,6 @@ import type {
 } from './types';
 
 const FONT = 'InterReel';
-const EDIT_GRADE = 'contrast(1.06) saturate(1.12) brightness(1.02)';
 
 let fontLoaded = false;
 const loadFont = () => {
@@ -99,12 +101,6 @@ const splitMarked = (text: string, highlights?: string[]): {s: string; hi: boole
   return runs;
 };
 
-const clipSrc = (clip?: string) => {
-  if (!clip) return '';
-  if (clip.startsWith('clips/')) return staticFile(clip);
-  return staticFile(clip.endsWith('.mp4') ? `clips/${clip}` : `clips/${clip}.mp4`);
-};
-
 // Raw vs Edited wipe x-position over normalized shot progress (0..1)
 const WIPE_KEYS: [number, number][] = [
   [0.0, 1080],
@@ -142,9 +138,9 @@ export const Reel: React.FC<ReelProps> = (props) => {
     overlayMode = 'standard',
     brandLogo,
     memoryPoints,
+    headlinePanel,
     captionY,
     captionScale = 1.0,
-    captionStyle = 'pill',
     captionEmphasisScale = 1.0,
     captionAnimation = 'pop',
     captionWeight = 900,
@@ -187,9 +183,11 @@ export const Reel: React.FC<ReelProps> = (props) => {
       durationInFrames: dur,
     });
 
+  // Counted in frames, like the clips: by time, a shot that starts between two frames came one frame after the clip
+  // before it was over, and that one picture was black
   const activeShot = (): ShotSpec => {
     for (let i = shots.length - 1; i >= 0; i--) {
-      if (t >= shots[i].t0 - 1e-4) return shots[i];
+      if (frame >= f(shots[i].t0)) return shots[i];
     }
     return shots[0];
   };
@@ -208,7 +206,7 @@ export const Reel: React.FC<ReelProps> = (props) => {
     );
 
   // 1. Speaker full-screen layer (talking / end_hold / base for reverse PiP & wipe)
-  const renderSpeakerFull = (sShot: ShotSpec, grade?: string) => {
+  const renderSpeakerFull = (sShot: ShotSpec) => {
     const startF = f(sShot.t0);
     const dur = Math.max(1, f(sShot.t1) - startF);
     const prog = clamp((frame - startF) / dur, 0, 1);
@@ -244,7 +242,6 @@ export const Reel: React.FC<ReelProps> = (props) => {
               height,
               transform: `scale(${s})`,
               transformOrigin: '0 0',
-              filter: grade,
             }}
           >
             <OffthreadVideo src={staticFile(spineFile)} muted style={{width, height}} />
@@ -264,7 +261,6 @@ export const Reel: React.FC<ReelProps> = (props) => {
             height,
             transform: `scale(${s})`,
             transformOrigin: '0 0',
-            filter: grade,
           }}
         >
           <OffthreadVideo src={staticFile(spineFile)} muted style={{width, height}} />
@@ -312,17 +308,6 @@ export const Reel: React.FC<ReelProps> = (props) => {
             <OffthreadVideo src={clipSrc(sShot.clip)} muted style={{width, height}} />
           </AbsoluteFill>
         </Sequence>
-        <div
-          style={{
-            position: 'absolute',
-            left: 0,
-            right: 0,
-            bottom: 0,
-            height: 760,
-            background:
-              'linear-gradient(to top, rgba(10,12,16,0.68) 0%, rgba(10,12,16,0.22) 55%, rgba(10,12,16,0) 100%)',
-          }}
-        />
         {p > 0.01 ? (
           <div
             style={{
@@ -334,7 +319,7 @@ export const Reel: React.FC<ReelProps> = (props) => {
               borderRadius: 34,
               overflow: 'hidden',
               border: '6px solid #ffffff',
-              boxShadow: '0 18px 44px rgba(0,0,0,0.52)',
+              boxShadow: 'none',
               transform: `scale(${0.75 + 0.25 * p})`,
               transformOrigin: originSide,
               opacity: p,
@@ -386,7 +371,7 @@ export const Reel: React.FC<ReelProps> = (props) => {
           borderRadius: 34,
           overflow: 'hidden',
           border: '6px solid #ffffff',
-          boxShadow: '0 18px 44px rgba(0,0,0,0.48)',
+          boxShadow: 'none',
           transform: `scale(${0.75 + 0.25 * p})`,
           transformOrigin: originSide,
           opacity: p,
@@ -433,30 +418,6 @@ export const Reel: React.FC<ReelProps> = (props) => {
             <OffthreadVideo src={clipSrc(sShot.clip)} muted style={{width, height}} />
           </AbsoluteFill>
         </Sequence>
-        <div
-          style={{
-            position: 'absolute',
-            left: 0,
-            right: 0,
-            bottom: 0,
-            height: 760,
-            background:
-              'linear-gradient(to top, rgba(10,12,16,0.68) 0%, rgba(10,12,16,0.22) 55%, rgba(10,12,16,0) 100%)',
-          }}
-        />
-        {(sShot.topScrim ?? 0) > 0 ? (
-          <div
-            style={{
-              position: 'absolute',
-              left: 0,
-              right: 0,
-              top: 0,
-              height: 520,
-              background: `linear-gradient(to bottom, rgba(10,12,16,${sShot.topScrim}) 0%, rgba(10,12,16,${(sShot.topScrim ?? 0) * 0.55}) 58%, rgba(10,12,16,0) 100%)`,
-              pointerEvents: 'none',
-            }}
-          />
-        ) : null}
       </AbsoluteFill>
     );
   };
@@ -591,17 +552,6 @@ export const Reel: React.FC<ReelProps> = (props) => {
               <OffthreadVideo src={clipSrc(sShot.clip2 || sShot.clip)} muted style={{width, height}} />
             </div>
           </Sequence>
-          <div
-            style={{
-              position: 'absolute',
-              left: 0,
-              right: 0,
-              bottom: 0,
-              height: 680,
-              background:
-                'linear-gradient(to top, rgba(10,12,16,0.68) 0%, rgba(10,12,16,0.22) 55%, rgba(10,12,16,0) 100%)',
-            }}
-          />
         </div>
       </AbsoluteFill>
     );
@@ -643,7 +593,7 @@ export const Reel: React.FC<ReelProps> = (props) => {
             fontSize: 42,
             fontWeight: 900,
             lineHeight: 1.12,
-            boxShadow: '0 10px 30px rgba(0,0,0,0.42)',
+            boxShadow: 'none',
             whiteSpace: 'nowrap',
           }}
         >
@@ -667,15 +617,11 @@ export const Reel: React.FC<ReelProps> = (props) => {
                 <OffthreadVideo
                   src={rawVideoSrc}
                   muted
-                  style={{width, height, filter: 'saturate(0.86) contrast(0.95)'}}
+                  style={{width, height}}
                 />
               </Sequence>
             ) : (
-              <OffthreadVideo
-                src={rawVideoSrc}
-                muted
-                style={{width, height, filter: 'saturate(0.82) contrast(0.93) brightness(0.97)'}}
-              />
+              <OffthreadVideo src={rawVideoSrc} muted style={{width, height}} />
             )}
           </AbsoluteFill>
         ) : null}
@@ -688,7 +634,7 @@ export const Reel: React.FC<ReelProps> = (props) => {
               width: 8,
               height,
               background: '#ffffff',
-              boxShadow: '0 0 18px rgba(0,0,0,0.55)',
+              boxShadow: 'none',
             }}
           />
         ) : null}
@@ -729,7 +675,7 @@ export const Reel: React.FC<ReelProps> = (props) => {
             borderRadius: 28,
             padding: '15px 34px 17px',
             fontFamily: FONT,
-            boxShadow: '0 16px 42px rgba(0,0,0,0.34)',
+            boxShadow: 'none',
             textAlign: 'center',
             maxWidth: 940,
             border: '2px solid rgba(255,255,255,0.7)',
@@ -772,7 +718,7 @@ export const Reel: React.FC<ReelProps> = (props) => {
     );
   };
 
-  // 8. Dark-pill kinetic captions
+  // 8. Captions: letters with a soft shadow, and nothing laid under them
   const renderCaptions = () => {
     let active: CaptionSpec | null = null;
     for (let i = 0; i < captions.length; i++) {
@@ -794,14 +740,11 @@ export const Reel: React.FC<ReelProps> = (props) => {
     const baseSize = cleanLen > 29 ? 46 : cleanLen > 25 ? 52 : cleanLen > 21 ? 58 : 66;
     const size = Math.round(baseSize * captionScale);
     const emSize = Math.round(size * captionEmphasisScale);
-    const padV = Math.round(13 * captionScale);
-    const padH = Math.round(28 * captionScale);
     const runs = splitMarked(active.text, active.highlights);
 
     const isCalm = captionAnimation === 'calm';
-    const isCleanText = captionStyle === 'clean_text';
     const animProg = isCalm
-      ? interpolate(frame - f(active.t0), [0, 4], [0, 1], {
+      ? interpolate(frame - f(active.t0), [0, 2], [0.75, 1], {
           extrapolateLeft: 'clamp',
           extrapolateRight: 'clamp',
           easing: Easing.out(Easing.cubic),
@@ -827,36 +770,19 @@ export const Reel: React.FC<ReelProps> = (props) => {
           }}
         >
           <div
-            style={
-              isCleanText
-                ? {
-                    textAlign: 'center',
-                    fontFamily: FONT,
-                    fontWeight: captionWeight,
-                    fontSize: size,
-                    lineHeight: 1.16,
-                    letterSpacing: -0.6,
-                    color: CAP_COLOR,
-                    padding: '4px 8px',
-                    textShadow:
-                      '0 3px 10px rgba(0,0,0,0.92), 0 0 22px rgba(0,0,0,0.72), 2px 2px 0 rgba(0,0,0,0.85), -1.5px -1.5px 0 rgba(0,0,0,0.72)',
-                    whiteSpace: 'nowrap',
-                  }
-                : {
-                    background: 'rgba(14, 16, 20, 0.80)',
-                    borderRadius: Math.round(24 * captionScale),
-                    padding: `${padV}px ${padH}px ${padV + 2}px`,
-                    textAlign: 'center',
-                    fontFamily: FONT,
-                    fontWeight: captionWeight,
-                    fontSize: size,
-                    lineHeight: 1.16,
-                    letterSpacing: -0.5,
-                    color: CAP_COLOR,
-                    boxShadow: '0 10px 30px rgba(0,0,0,0.45)',
-                    whiteSpace: 'nowrap',
-                  }
-            }
+            style={{
+              textAlign: 'center',
+              fontFamily: FONT,
+              fontWeight: captionWeight,
+              fontSize: size,
+              lineHeight: 1.16,
+              letterSpacing: -0.6,
+              color: CAP_COLOR,
+              padding: '4px 8px',
+              textShadow:
+                '0 3px 10px rgba(0,0,0,0.92), 0 0 22px rgba(0,0,0,0.72), 2px 2px 0 rgba(0,0,0,0.85), -1.5px -1.5px 0 rgba(0,0,0,0.72)',
+              whiteSpace: 'nowrap',
+            }}
           >
             {runs.map((r, i) => (
               <span
@@ -945,7 +871,7 @@ export const Reel: React.FC<ReelProps> = (props) => {
             height: bandH,
             background: bg,
             borderBottom: `5px solid ${accent}`,
-            boxShadow: '0 10px 30px rgba(14,16,20,0.24)',
+            boxShadow: 'none',
             padding: `${padTop}px ${padR}px 16px ${padL}px`,
             boxSizing: 'border-box',
             display: 'flex',
@@ -1109,7 +1035,7 @@ export const Reel: React.FC<ReelProps> = (props) => {
                 borderLeft: `6px solid ${isNewest ? accent : fg}`,
                 borderRadius: 16,
                 padding: '10px 14px',
-                boxShadow: '0 8px 24px rgba(0,0,0,0.32)',
+                boxShadow: 'none',
               }}
             >
               <div
@@ -1153,14 +1079,17 @@ export const Reel: React.FC<ReelProps> = (props) => {
     const st = f(cta.start_s);
     if (frame < st) return null;
 
+    if (mode === 'end_card' && cta.style === 'dark') {
+      const panelLogo = headlinePanel?.enabled ? headlinePanel.logo?.light : undefined;
+      return <SolidEndCard cta={cta} logoFile={panelLogo} fps={fps} width={width} height={height} />;
+    }
+
     if (mode === 'end_card') {
       const totalF = Math.max(1, props.durationInFrames - st);
       const localF = frame - st;
       const prog = clamp(localF / totalF, 0, 1);
-      const fadeIn = interpolate(localF, [0, 6], [0, 1], {
-        extrapolateLeft: 'clamp',
-        extrapolateRight: 'clamp',
-      });
+      const comesUp = (cta.coversFrame ?? st) - st;
+      const fadeIn = comesUp > 0 ? clamp(localF / comesUp, 0, 1) : 1;
       const p = pop(st + 1, 9);
       const bg = cta.bgColor ?? PAPER;
       const fg = cta.textColor ?? INK;
@@ -1319,7 +1248,7 @@ export const Reel: React.FC<ReelProps> = (props) => {
               borderRadius: 28,
               padding: '18px 38px 20px',
               fontFamily: FONT,
-              boxShadow: '0 16px 44px rgba(0,0,0,0.42)',
+              boxShadow: 'none',
               textAlign: 'center',
               maxWidth: 920,
               border: `3px solid ${accent}`,
@@ -1374,7 +1303,7 @@ export const Reel: React.FC<ReelProps> = (props) => {
             borderRadius: 30,
             padding: '20px 38px 22px',
             fontFamily: FONT,
-            boxShadow: '0 18px 48px rgba(0,0,0,0.42)',
+            boxShadow: 'none',
             textAlign: 'center',
             width: 920,
             border: '3px solid #ffffff',
@@ -1425,6 +1354,18 @@ export const Reel: React.FC<ReelProps> = (props) => {
     );
   };
 
+  // Words straight on the picture as it was filmed. His picture stays under the end card until the card covers it all:
+  // taken away sooner, the card would come up over black.
+  if (headlinePanel?.enabled) {
+    const footageIsOver = isEndCardActive && frame >= (endCta?.footageUntil ?? 0);
+    return (
+      <AbsoluteFill>
+        {footageIsOver ? null : <WallLayout shot={shot} panel={headlinePanel} spineFile={spineFile} fps={fps} width={width} height={height} />}
+        {renderEndCta(endCta)}
+      </AbsoluteFill>
+    );
+  }
+
   const isPipOverBroll = shot.kind === 'pip_speaker_over_broll';
   const isBrollOverSpeaker = shot.kind === 'pip_broll_over_speaker';
 
@@ -1437,7 +1378,7 @@ export const Reel: React.FC<ReelProps> = (props) => {
           : shot.kind === 'broll_full'
             ? renderBrollFull(shot)
             : shot.kind === 'raw_vs_edited_wipe'
-              ? renderSpeakerFull(shot, EDIT_GRADE)
+              ? renderSpeakerFull(shot)
               : renderSpeakerFull(shot)}
 
       {isBrollOverSpeaker ? renderBrollPipWindow(shot) : null}

@@ -7,6 +7,9 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
+import colour_rule
+import headline_panel
+
 VALID_SHOT_KINDS = {
     "talking",
     "pip_speaker_over_broll",
@@ -39,6 +42,16 @@ VALID_END_CTA_MODES = {
     "end_card",
 }
 
+END_CARD_SIZES = {"tagline_size": (28, 120), "title_size": (60, 160)}  # least and most, in pixels
+END_CARD_STYLES = ("light", "dark")
+
+# Every language Whisper can write down. With another code the check of the finished video would stop.
+WHISPER_LANGUAGES = frozenset(
+    "af am ar as az ba be bg bn bo br bs ca cs cy da de el en es et eu fa fi fo fr gl gu ha haw he hi hr ht hu hy id is it ja jw ka kk km kn "
+    "ko la lb ln lo lt lv mg mi mk ml mn mr ms mt my ne nl nn no oc pa pl ps pt ro ru sa sd si sk sl sn so sq sr su sv sw ta te tg th tk tl "
+    "tr tt uk ur uz vi yi yo yue zh".split()
+)
+
 VALID_MEMORY_POINT_LAYOUTS = {
     "top_band",
     "side_stack",
@@ -46,7 +59,6 @@ VALID_MEMORY_POINT_LAYOUTS = {
 }
 
 VALID_CAPTION_STYLES = {
-    "pill",
     "clean_text",
 }
 
@@ -54,6 +66,25 @@ VALID_CAPTION_ANIMATIONS = {
     "pop",
     "calm",
 }
+
+VALID_PLACEMENTS = {
+    "reel",
+    "ad",
+}
+
+# Meta shows a 9:16 ad cropped to 4:5 in the feed (y 285 to 1635) and covers it below y 1248 in Reels and
+# Stories, so every word of an ad sits between those two lines and 65 px in from the sides.
+AD_SAFE_TOP_PX = 285
+AD_SAFE_BOTTOM_PX = 672
+AD_SAFE_SIDE_PX = 65
+SAFE_AD_TEXT_TOP_MIN = 300
+SAFE_AD_LOGO_TOP_MAX = 460
+SAFE_AD_CAPTION_Y_MIN = 1040
+SAFE_AD_CAPTION_Y_MAX = 1148
+DEFAULT_AD_CAPTION_Y = 1120
+DEFAULT_REEL_CAPTION_Y = 1255
+MAX_TAIL_FADE_MS = 300
+MAX_BEAT_MS = 1500  # the longest pause a plan may ask for after a line
 
 SAFE_CARD_TOP_MIN = 280
 SAFE_CARD_TOP_MAX = 470
@@ -170,9 +201,11 @@ def compute_timeline(plan: dict[str, Any]) -> dict[str, Any]:
             "out_end": round(out_end, 4),
             "frames": nframes,
             "crop": p.get("crop"),
-            "unsharp": bool(p.get("unsharp", False)),
             "fade_in_s": float(p.get("fade_in_s", 0.012)),
             "fade_out_s": float(p.get("fade_out_s", 0.012)),
+            "tail_fade_ms": float(p.get("tail_fade_ms", 0)),
+            "beat_ms": float(p.get("beat_ms", 0)),
+            "runs_on": bool(p.get("runs_on", False)),
         })
         out_frames += nframes
         if idx < len(pieces_raw) - 1:
@@ -203,17 +236,20 @@ def map_timeline_to_source(t_out: float, timeline: dict[str, Any]) -> float:
 
 
 def map_source_to_timeline(t_src: float, timeline: dict[str, Any]) -> float:
-    """Map a source A-roll timestamp (seconds) forward onto an output spine timestamp."""
+    """Map a source A-roll timestamp (seconds) forward onto an output spine timestamp.
+
+    The pieces may stand in another order than he recorded them. A moment that was cut out lands on the nearest
+    edge of a kept piece; with pieces in recording order that is the join itself.
+    """
     pieces = timeline.get("pieces") or []
     if not pieces:
         return 0.0
-    for idx, p in enumerate(pieces):
-        if t_src < p["src_start"] - 1e-4:
-            return 0.0 if idx == 0 else float(pieces[idx - 1]["out_end"])
-        if t_src <= p["src_end"] + 1e-4:
+    for p in pieces:
+        if p["src_start"] - 1e-4 <= t_src <= p["src_end"] + 1e-4:
             delta = max(0.0, min(p["src_end"] - p["src_start"], t_src - p["src_start"]))
             return float(p["out_start"]) + delta
-    return float(pieces[-1]["out_end"])
+    edges = [(abs(t_src - p["src_" + side]), float(p["out_" + side])) for p in pieces for side in ("start", "end")]
+    return min(edges)[1]
 
 
 def find_banned_hits(texts: list[tuple[str, str]], banned_terms: list[str]) -> list[str]:
@@ -231,6 +267,47 @@ def find_banned_hits(texts: list[tuple[str, str]], banned_terms: list[str]) -> l
     return hits
 
 
+def caption_top(plan: dict[str, Any]) -> int:
+    """Top of the captions in pixels. The one default used by the plan check, the render and the QA."""
+    default = DEFAULT_AD_CAPTION_Y if str(plan.get("placement", "reel")) == "ad" else DEFAULT_REEL_CAPTION_Y
+    return int(plan.get("caption_y", default))
+
+
+def _ad_placement_errors(plan: dict[str, Any]) -> list[str]:
+    """Extra rules for a paid ad: no word may sit where Meta crops the feed or covers Reels and Stories."""
+    errors: list[str] = []
+    qa_cfg = plan.get("qa") if isinstance(plan.get("qa"), dict) else {}
+    box = qa_cfg.get("safe_area")
+    if not isinstance(box, dict) or not box.get("enabled", False):
+        errors.append("placement='ad' needs qa.safe_area.enabled=true so the finished text is measured.")
+    else:
+        for key, least in (
+            ("top_px", AD_SAFE_TOP_PX),
+            ("bottom_px", AD_SAFE_BOTTOM_PX),
+            ("left_px", AD_SAFE_SIDE_PX),
+            ("right_px", AD_SAFE_SIDE_PX),
+        ):
+            if int(box.get(key, 0)) < least:
+                errors.append(f"placement='ad' needs qa.safe_area.{key} of at least {least} (got {box.get(key, 0)}).")
+    points = plan.get("memory_points")
+    if isinstance(points, dict) and points.get("enabled", False):
+        if str(points.get("layout", "top_band")) != "overlay_plain":
+            errors.append("placement='ad' supports memory_points.layout='overlay_plain' only.")
+        if int(points.get("top", 0)) < SAFE_AD_TEXT_TOP_MIN:
+            errors.append(f"memory_points.top={points.get('top')} must be at least {SAFE_AD_TEXT_TOP_MIN} for an ad.")
+        if int(points.get("margin_x", 44)) < AD_SAFE_SIDE_PX:
+            errors.append(f"memory_points.margin_x must be at least {AD_SAFE_SIDE_PX} for an ad.")
+    end_cta = plan.get("end_cta")
+    if isinstance(end_cta, dict) and end_cta.get("enabled", True) and str(end_cta.get("mode", "top_card")) != "end_card":
+        errors.append("end_cta.mode must be 'end_card' in an ad: the other two sit where Meta crops or covers them.")
+    for i, card in enumerate(plan.get("fact_cards") or []):
+        if isinstance(card, dict) and int(card.get("top", 282)) < SAFE_AD_TEXT_TOP_MIN:
+            errors.append(f"fact_cards[{i}].top must be at least {SAFE_AD_TEXT_TOP_MIN} for an ad.")
+    if any(isinstance(s, dict) and s.get("kind") == "raw_vs_edited_wipe" for s in plan.get("shots") or []):
+        errors.append("placement='ad' does not support raw_vs_edited_wipe: its labels sit below y 1248.")
+    return errors
+
+
 def validate_plan(
     plan: dict[str, Any],
     plan_dir: Path,
@@ -244,6 +321,11 @@ def validate_plan(
 
     if not isinstance(plan, dict):
         return ValidationResult(ok=False, errors=["Plan root must be a JSON object."])
+
+    errors.extend(colour_rule.errors(plan))
+    unusable = _final_check_errors(plan.get("qa"))
+    if unusable:
+        return ValidationResult(ok=False, errors=[*errors, *unusable])
 
     # 1. Basic metadata
     name = plan.get("name")
@@ -272,18 +354,25 @@ def validate_plan(
         and mp_early.get("enabled", False)
         and str(mp_early.get("layout", "top_band")) == "top_band"
     )
+    placement = str(plan.get("placement", "reel"))
+    if placement not in VALID_PLACEMENTS:
+        errors.append(f"placement='{placement}' invalid; valid: {sorted(VALID_PLACEMENTS)}.")
+    is_ad = placement == "ad"
     cap_y_max = SAFE_TOP_BAND_CAPTION_Y_MAX if has_top_band_mp else SAFE_CAPTION_Y_MAX
-    caption_y = int(plan.get("caption_y", 1255))
-    if not (SAFE_CAPTION_Y_MIN <= caption_y <= cap_y_max):
-        errors.append(
-            f"caption_y={caption_y} is outside safe zone [{SAFE_CAPTION_Y_MIN}..{cap_y_max}]."
-        )
+    cap_y_min = SAFE_CAPTION_Y_MIN
+    if is_ad:
+        cap_y_min, cap_y_max = SAFE_AD_CAPTION_Y_MIN, SAFE_AD_CAPTION_Y_MAX
+    caption_y = caption_top(plan)
+    if not (cap_y_min <= caption_y <= cap_y_max):
+        errors.append(f"caption_y={caption_y} is outside safe zone [{cap_y_min}..{cap_y_max}].")
+    if is_ad:
+        errors.extend(_ad_placement_errors(plan))
     if plan.get("caption_scale") is not None:
         cs = float(plan["caption_scale"])
         if not (0.65 <= cs <= 1.25):
             errors.append(f"caption_scale={cs} must be within [0.65..1.25].")
-    caption_style = str(plan.get("caption_style", "pill"))
-    if caption_style not in VALID_CAPTION_STYLES:
+    caption_style = str(plan.get("caption_style", "clean_text"))
+    if caption_style not in VALID_CAPTION_STYLES and not colour_rule.asks_for_box(plan):
         errors.append(f"caption_style='{caption_style}' invalid; valid: {sorted(VALID_CAPTION_STYLES)}.")
     caption_animation = str(plan.get("caption_animation", "pop"))
     if caption_animation not in VALID_CAPTION_ANIMATIONS:
@@ -349,6 +438,15 @@ def validate_plan(
         start = float(p["start"])
         if start < 0:
             errors.append(f"pieces[{i}].start ({start}) must be >= 0.")
+        tail_fade = p.get("tail_fade_ms", 0)
+        if isinstance(tail_fade, bool) or not isinstance(tail_fade, (int, float)) or not 0 <= tail_fade <= MAX_TAIL_FADE_MS:
+            errors.append(f"pieces[{i}].tail_fade_ms ({tail_fade!r}) must be a number from 0 to {MAX_TAIL_FADE_MS}.")
+        beat = p.get("beat_ms", 0)
+        if isinstance(beat, bool) or not isinstance(beat, (int, float)) or not 0 <= beat <= MAX_BEAT_MS:
+            errors.append(f"pieces[{i}].beat_ms ({beat!r}) must be a number from 0 to {MAX_BEAT_MS}.")
+        runs_on = p.get("runs_on", False)
+        if not isinstance(runs_on, bool) or (runs_on and (beat or tail_fade or i == len(pieces) - 1)):
+            errors.append(f"pieces[{i}].runs_on is true or false, needs a piece after it, and goes with no beat_ms or tail_fade_ms.")
         if "frames" in p and p["frames"] is not None:
             nframes = int(p["frames"])
             end = start + nframes / fps
@@ -437,6 +535,64 @@ def validate_plan(
             errors.append(f"broll[{i}] ('{bid}') start_s must be >= 0.")
         if b.get("max_in_s") is not None and float(b["max_in_s"]) <= 0:
             errors.append(f"broll[{i}] ('{bid}') max_in_s must be > 0.")
+        if b.get("blur_regions") is not None:
+            br_list = b["blur_regions"]
+            if not isinstance(br_list, list):
+                errors.append(f"broll[{i}] ('{bid}') blur_regions must be a list.")
+            else:
+                for j, br in enumerate(br_list):
+                    if not isinstance(br, dict):
+                        errors.append(f"broll[{i}].blur_regions[{j}] must be an object.")
+                        continue
+                    try:
+                        bx = int(br["x"])
+                        by = int(br["y"])
+                        bw = int(br["w"])
+                        bh = int(br["h"])
+                    except (KeyError, TypeError, ValueError):
+                        errors.append(
+                            f"broll[{i}].blur_regions[{j}] must provide integer x, y, w, h."
+                        )
+                        continue
+                    if bx < 0 or by < 0 or bw <= 0 or bh <= 0:
+                        errors.append(
+                            f"broll[{i}].blur_regions[{j}] invalid rect x={bx}, y={by}, w={bw}, h={bh}."
+                        )
+                    if bx >= width or by >= height:
+                        errors.append(
+                            f"broll[{i}].blur_regions[{j}] origin ({bx},{by}) outside canvas {width}x{height}."
+                        )
+                    if br.get("sigma") is not None:
+                        sig = float(br["sigma"])
+                        if not (2.0 <= sig <= 80.0):
+                            errors.append(
+                                f"broll[{i}].blur_regions[{j}].sigma={sig} must be within [2.0..80.0]."
+                            )
+        b_pblur = b.get("privacy_blur")
+        if isinstance(b_pblur, dict) and b_pblur.get("enabled", False):
+            b_regs = b_pblur.get("regions") or []
+            if not isinstance(b_regs, list) or len(b_regs) == 0:
+                errors.append(
+                    f"broll[{i}] ('{bid}') privacy_blur.enabled=true requires non-empty regions."
+                )
+            else:
+                for j, r in enumerate(b_regs):
+                    if not isinstance(r, dict):
+                        errors.append(f"broll[{i}].privacy_blur.regions[{j}] must be an object.")
+                        continue
+                    try:
+                        x0, y0 = int(r["x0"]), int(r["y0"])
+                        x1, y1 = int(r["x1"]), int(r["y1"])
+                    except (KeyError, TypeError, ValueError):
+                        errors.append(
+                            f"broll[{i}].privacy_blur.regions[{j}] must provide integer x0, y0, x1, y1."
+                        )
+                        continue
+                    if not (0 <= x0 < x1 <= width and 0 <= y0 < y1 <= height):
+                        errors.append(
+                            f"broll[{i}].privacy_blur.regions[{j}] ({x0},{y0})-({x1},{y1}) "
+                            f"outside {width}x{height}."
+                        )
         if check_files:
             bp = resolve_asset_path(str(b["path"]), plan_dir, assets_dir)
             if not bp.is_file():
@@ -560,6 +716,20 @@ def validate_plan(
             errors.append(f"end_cta.start_s ({st}) must be within [0, {total_s}).")
         if not str(end_cta.get("title", "")).strip():
             errors.append("end_cta.title must be non-empty when enabled.")
+        tagline = end_cta.get("tagline")
+        if tagline is not None:
+            if not isinstance(tagline, str) or not tagline.replace("==", "").strip():
+                errors.append("end_cta.tagline must be text (==key words== and \\n allowed).")
+            if cta_mode != "end_card" or str(end_cta.get("style", "light")) != "dark":
+                errors.append("end_cta.tagline is drawn on the dark end card only (mode 'end_card', style 'dark').")
+        for key, (least, most) in END_CARD_SIZES.items():
+            size = end_cta.get(key)
+            if size is not None and (isinstance(size, bool) or not isinstance(size, (int, float)) or not least <= size <= most):
+                errors.append(f"end_cta.{key} must be a size in pixels within [{least}..{most}].")
+        if str(end_cta.get("style", "light")) not in END_CARD_STYLES:
+            errors.append(f"end_cta.style='{end_cta['style']}' invalid; valid: {list(END_CARD_STYLES)}.")
+        if not isinstance(end_cta.get("button", True), bool):
+            errors.append("end_cta.button must be true (a filled button, the usual look) or false (plain text with the arrow).")
 
         if cta_mode == "top_card":
             cta_top = int(end_cta.get("top", 282))
@@ -616,10 +786,11 @@ def validate_plan(
                 f"brand_logo.width={lw} outside safe corner bounds [{SAFE_LOGO_WIDTH_MIN}..{SAFE_LOGO_WIDTH_MAX}]."
             )
         ltop = int(brand_logo.get("top", 120))
-        if not (SAFE_LOGO_TOP_MIN <= ltop <= SAFE_LOGO_TOP_MAX):
-            errors.append(
-                f"brand_logo.top={ltop} outside safe corner strip [{SAFE_LOGO_TOP_MIN}..{SAFE_LOGO_TOP_MAX}]."
-            )
+        logo_lo, logo_hi = (
+            (SAFE_AD_TEXT_TOP_MIN, SAFE_AD_LOGO_TOP_MAX) if is_ad else (SAFE_LOGO_TOP_MIN, SAFE_LOGO_TOP_MAX)
+        )
+        if not (logo_lo <= ltop <= logo_hi):
+            errors.append(f"brand_logo.top={ltop} outside safe corner strip [{logo_lo}..{logo_hi}].")
         lmx = int(brand_logo.get("margin_x", 44))
         if not (20 <= lmx <= 160):
             errors.append(f"brand_logo.margin_x={lmx} must be within [20..160].")
@@ -699,9 +870,15 @@ def validate_plan(
         if not (0.25 <= mop <= 0.95):
             errors.append(f"memory_points.muted_opacity={mop} must be within [0.25..0.95].")
 
+    # 8a3. Large words on the picture
+    errors.extend(headline_panel.validate_panel(plan, total_s))
+
     # 8b. QA thresholds
     qa_cfg = plan.get("qa") or {}
     if isinstance(qa_cfg, dict):
+        for second, *_ in qa_cfg.get("preview_picks") or []:
+            if second >= total_s:
+                errors.append(f"qa.preview_picks: {second}s lies after the end of the video ({total_s}s).")
         min_gap = int(qa_cfg.get("min_cut_gap_ms", 150))
         if qa_cfg.get("max_cut_gap_ms") is not None:
             max_gap = int(qa_cfg["max_cut_gap_ms"])
@@ -776,6 +953,8 @@ def validate_plan(
                         f"privacy_blur.regions[{i}] ({x0},{y0})-({x1},{y1}) out of canvas {width}x{height}."
                     )
 
+    errors.extend(_still_screen_errors(plan, width, height))
+
     # 10. Banned words scan across ALL editorial text before rendering
     banned = get_banned_terms(plan)
     texts_to_check: list[tuple[str, str]] = [("title", str(plan.get("title", "")))]
@@ -788,12 +967,21 @@ def validate_plan(
         if isinstance(cap, dict):
             texts_to_check.append((f"captions[{i}].text", str(cap.get("text", ""))))
     if isinstance(end_cta, dict) and end_cta.get("enabled", True):
-        for k in ("badge", "title", "sub", "url", "phone", "handle"):
-            texts_to_check.append((f"end_cta.{k}", str(end_cta.get(k, ""))))
+        for k in ("badge", "title", "tagline", "sub", "url", "phone", "handle"):
+            texts_to_check.append((f"end_cta.{k}", " ".join(str(end_cta.get(k, "")).replace("==", "").split())))
     for i, it in enumerate(mp_items_valid):
         texts_to_check.append((f"memory_points.items[{i}].text", str(it.get("text", ""))))
+    if headline_panel.is_enabled(plan):
+        texts_to_check.extend(headline_panel.panel_texts(plan))
 
     errors.extend(find_banned_hits(texts_to_check, banned))
+
+    # 11. Nothing wrong on paper: measure it as the final check will, before anybody waits for a render
+    if not errors:
+        import rehearsal  # needs this module itself
+
+        found = rehearsal.run(plan, plan_dir, assets_dir, check_files)
+        errors, warnings = found.errors, [*warnings, *found.warnings]
 
     return ValidationResult(
         ok=len(errors) == 0,
@@ -820,6 +1008,7 @@ def validate_plan(
                 else None
             ),
             "memory_points_count": len(mp_items_valid),
+            "headline_page_count": len(plan["headline_panel"].get("pages") or []) if headline_panel.is_enabled(plan) else 0,
             "end_cta_mode": (
                 str(end_cta.get("mode", "top_card"))
                 if isinstance(end_cta, dict) and end_cta.get("enabled", True)
@@ -832,8 +1021,54 @@ def validate_plan(
             ),
             "privacy_blur_enabled": bool(isinstance(pblur, dict) and pblur.get("enabled")),
             "banned_terms": banned,
+            "checked_with_files": check_files,
         },
     )
+
+
+def _final_check_errors(qa_cfg: Any) -> list[str]:
+    """Settings that only the check of the finished video reads. A wrong one would stop it after the whole render."""
+    if qa_cfg is None:
+        return []
+    if not isinstance(qa_cfg, dict):
+        return ["'qa' must be an object."]
+    errors: list[str] = []
+    language, picks = qa_cfg.get("language", "en"), qa_cfg.get("preview_picks")
+    if language not in WHISPER_LANGUAGES:
+        errors.append(f"qa.language ({language!r}) is no language of Whisper. Take a code like 'en' or 'hi'.")
+    if picks is not None and not (isinstance(picks, list) and all(_is_pick(pick) for pick in picks)):
+        errors.append("qa.preview_picks must be a list of [second, label], for example [[0.5, \"Opening\"], [12.0, \"Offer\"]].")
+    for key in ("min_cut_gap_ms", "max_cut_gap_ms", "max_silence_ms", "min_end_hold_s", "max_end_hold_s", "max_caption_fade_in_frames"):
+        value = qa_cfg.get(key)
+        if value is not None and (isinstance(value, bool) or not isinstance(value, (int, float)) or value < 0):
+            errors.append(f"qa.{key} ({value!r}) must be a number from 0 up.")
+    return errors
+
+
+def _is_pick(pick: Any) -> bool:
+    if not isinstance(pick, (list, tuple)) or len(pick) < 2:
+        return False
+    return isinstance(pick[0], (int, float)) and not isinstance(pick[0], bool) and pick[0] >= 0
+
+
+def _still_screen_errors(plan: dict[str, Any], width: int, height: int) -> list[str]:
+    """Taking the text off a screen behind him: where it stands, and one second of the recording without him."""
+    cfg = plan.get("still_screen")
+    if not isinstance(cfg, dict) or not cfg.get("enabled"):
+        return []
+    errors: list[str] = []
+    empty_at, text = cfg.get("empty_at"), cfg.get("text")
+    if isinstance(empty_at, bool) or not isinstance(empty_at, (int, float)) or empty_at < 0:
+        errors.append(f"still_screen.empty_at ({empty_at!r}) must be a second of the recording in which nobody stands before the screen.")
+    whole = isinstance(text, list) and len(text) == 4 and all(isinstance(n, int) and not isinstance(n, bool) for n in text)
+    if not whole or not (0 <= text[0] < text[2] <= width and 0 <= text[1] < text[3] <= height):
+        errors.append(f"still_screen.text ({text!r}) must be [x0, y0, x1, y1] inside the {width}x{height} picture.")
+    if (plan.get("privacy_blur") or {}).get("enabled"):
+        errors.append("still_screen and privacy_blur do the same job on his own picture: use one of them.")
+    crops = {json.dumps(p.get("crop"), sort_keys=True) for p in plan.get("pieces") or [] if isinstance(p, dict)}
+    if len(crops) > 1:
+        errors.append("still_screen needs the same crop for every piece: the screen has to stand still.")
+    return errors
 
 
 def load_plan(plan_path: Path) -> dict[str, Any]:

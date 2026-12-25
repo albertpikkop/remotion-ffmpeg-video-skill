@@ -155,106 +155,82 @@ old one is kept with its date) and `npm run cover`. Never delete or overwrite th
 `reel.json`, not the code, unless they ask for a change the template cannot make. Show them
 every caption line to correct before the render.
 
-## Raw to Reel (single script-first standard: `engine/raw_to_reel.py`)
+## Raw to Reel (the engine: `engine/raw_to_reel.py`)
 
-For a raw talking-head video plus the person's own B-roll edited into a vertical 1080x1920 reel
-or ad with kinetic captions, fact cards, end CTA, and visual effects (talking punch-in, B-roll
-plus speaker PiP, reverse B-roll PiP, 3-box running letterbox, optional raw vs edited wipe),
-use **`engine/raw_to_reel.py`** next to this file as the single script-first standard (details in
-`engine/README.md` and `references/raw-to-reel.md`). Never write per-reel spine builders,
-`Reel.tsx` compositions, blur scripts, or QA scripts from scratch: express every editorial
-decision in one compact `edit-plan.json`.
+Use this when someone has a raw talking-head video, maybe with their own B-roll, and wants a
+vertical 1080x1920 reel or ad with captions. The engine is the folder `engine/` next to this
+file. It does the places, sizes, cuts, sound and checks. You choose the takes, the words and
+the scenes. You write no code for a reel. Never write your own Remotion, FFmpeg, blur or QA
+script for one video. If the engine cannot do something, write it down and find a way
+through the plan.
 
-### Rules that never bend (Raw-to-Reel engine)
+### The short way
 
-- **Upgrade the shared engine, never fork per reel:** Every new video effect or editing
-  capability must be added directly into `engine/raw_to_reel.py`, the locked Remotion template
-  (`engine/template/`), and this shared skill. Never write custom one-off Remotion or FFmpeg
-  code per reel; always keep AI usage to the small `edit-plan.json` plan and one preview image
-  check.
-- **Multi-machine rule:** Heavy video editing and rendering always run on the local MacBook or
-  workstation, never on low-RAM production servers.
-- **Zero downloads during renders:** Never run `npm install`, `pip install`, or `brew install`
-  during a reel build. Reuse the machine's local Python venv (`RAW_TO_REEL_PYTHON`) and Remotion
-  `node_modules` (`RAW_TO_REEL_NODE_MODULES` or `engine/.cache/node_modules`). On a fresh
-  machine that has not yet cached Whisper `large-v3`, ask first and opt in once via
+1. **Listen once.** `probe-transcribe` listens to the recording one time. It writes
+   `work/lines.txt` and a picture of each line. Read both. It takes `--language` (a Whisper
+   language code, default `en`). Leave `--prompt` out: with a script as a hint, Whisper
+   leaves out lines.
+2. **Write one short plan.** Pick the best take of each line and write `work/short.json`.
+   `make-plan` turns it into the full plan and checks most of what can go wrong, in
+   seconds, before any render.
+3. **Look at one preview.** `preview-sheet` shows every page of words on one picture.
+4. **Render once.** `render` makes the video and runs the checks.
+5. **Check.** Read `work/qa-report.json`. It says `PASS` or names what failed. Mend what
+   failed in the cut, not by loosening a limit.
+
+```bash
+python3 "<this skill's folder>/engine/raw_to_reel.py" probe-transcribe --input raw.mov --out work
+python3 "<this skill's folder>/engine/raw_to_reel.py" make-plan --short work/short.json
+python3 "<this skill's folder>/engine/raw_to_reel.py" preview-sheet --plan work/edit-plan.json --out work
+python3 "<this skill's folder>/engine/raw_to_reel.py" render --plan work/edit-plan.json --out work --freeze-dir final
+```
+
+The exact steps, flags and waiting rules are in `engine/SKILL.md`. How to write the short
+plan is in `engine/SHORT-PLAN.md`. Every setting and every check (captions, blur, other last
+cards and more) is in `engine/REFERENCE.md`. Read only the part you need. In those
+documents he, his and him mean the person who speaks in the video. "The job card" is the
+note that says what this video needs (opening line, scenes, last card, a hand trick), "our
+logo" is the logo you give in the plan, and "the MacBook" is your own Mac or workstation.
+
+### Rules that never bend
+
+- **The colours of the footage are never changed.** No grade, no colour table, nothing dark
+  laid over the picture. A plan that asks for it is refused. iPhone HDR clips go through
+  Apple's own converter, so they need a Mac.
+- **The speaker's face stays full frame and free.** No cards, bands or text on it.
+- **Words on the picture are the words the speaker said**, spelled the way they are spoken,
+  on the second they are spoken. Never join pieces into something the speaker did not say. Never clip a word.
+- **Real footage only.** No stock, no made-up screens, no AI pictures.
+- **Nothing private on screen:** no names of shops or people, no numbers, no other offer.
+  Look once at full size at one frame of the speaker and one of each scene. The place where it was
+  filmed is taken out of the file.
+- **Never loosen a limit to get a PASS.**
+- **Upgrade the engine, never fork it per reel.** A new effect goes into `engine/`.
+- **Nothing is downloaded during a render.** Do not run `npm install`, `pip install` or
+  `brew install` in a reel build. The engine reuses the machine's Python (`RAW_TO_REEL_PYTHON`)
+  and Remotion `node_modules` (`RAW_TO_REEL_NODE_MODULES` or `engine/.cache/node_modules`).
+  On a fresh machine, ask first, then allow the speech model download once with
   `RAW_TO_REEL_ALLOW_WHISPER_DOWNLOAD=1`.
-- **Never edit `engine/template/src/Reel.tsx` per reel.** All cuts, shots, cards, captions,
-  privacy blur regions, banned terms, and CTAs live in `edit-plan.json`.
-- **Cut safety and pause tightening:** Enable `source.pause_tightening` (`enabled: true`,
-  default `target_tail_ms: 150`, `target_lead_ms: 70`, `max_internal_silence_ms: 300`) so
-  outgoing tails, incoming lead-ins, and long intra-piece pauses (teleprompter reading gaps)
-  are trimmed and split from the real audio waveform, with a centered equal-power crossfade
-  (`crossfade_ms: 20`) for a natural 160 to 260 ms beat with zero clicks and zero A/V drift.
-  Post-render QA fails on any clipped word (`< 150 ms`) OR dead air above `350 ms` at a cut
-  or anywhere inside speech (`longest_silence_ms <= 350`). Control the closing tail via
-  `end_hold_s`, `qa.min_end_hold_s`, and optional `qa.max_end_hold_s` (evaluating the face
-  tail separately when an `end_card` follows).
-- **Safe zones, close-up talking heads, clean captions, corner logo, memory points, B-roll focus, and end CTA:** For close-up
-  talking-head reels, set `"overlay_mode": "clean_talking_head"` so face and head stay
-  completely clear (no top-strip fact cards or top-strip CTA over the speaker's head) and keep
-  captions low (`caption_y` inside `1230..1420`, or up to `1520` when reframed below a
-  `memory_points` `top_band`, with optional `caption_scale` `0.65..1.25`). For a clean portrait
-  reel where the face owns the frame, set `caption_style: "clean_text"` (bold brand text with
-  soft dark shadow/outline, no box behind captions, optional `caption_weight`, `theme.captionColor`,
-  and `theme.highlight`), `caption_emphasis_scale` (`1.0..1.45`, e.g. `1.22` to enlarge
-  `==highlighted==` anchor words alongside the brand accent colour), `caption_animation: "calm"`
-  (smooth fade, no bounce), and `qa.safe_area` (`enabled: true`, `top_px: 220`, `bottom_px: 380`,
-  `right_px: 130`, `left_px: 40`, plus optional `face_clearance` with `eyebrow_y_min_px`,
-  `min_eyebrow_gap_px`, `mouth_y_min_px`, `mouth_y_max_px`, `min_mouth_gap_px`) so `validate-plan`
-  and post-render QA verify every caption, logo, and insight overlay stays inside the portrait
-  Reels/Shorts safe zone and strictly clear of eyes and mouth. Use `brand_logo` (`enabled: true`,
-  real locked wordmark `path` with no pill or duplicate monogram, `position: "top_left"` or
-  `"top_right"`, `width: 60..420`, `top: 80..260`, never over face or eyes) or keep
-  `brand_logo.enabled: false` to show the logo only on the end card (via `end_cta.logo_path`).
-  For persistent building takeaway bullets (1 to 5 short spoken points, calm entrance, newest
-  full opacity and older points gently dimmed, staying visible until the end card), use
-  `memory_points` (`layout: "overlay_plain"` with optional `accent_numbers: true`, `"top_band"`,
-  or `"side_stack"`). Declare real working/action B-roll clips in `broll[]` (supports `start_s`,
-  `max_in_s`, `speed`, `focus_x`, `focus_y`) and cut `broll_full` inserts cleanly on sentence
-  boundaries. For a closing call to action without overlapping the face or last caption, use
-  `end_cta.mode: "end_card"` (full-screen branded end card after a trimmed face tail) or
-  `end_cta.mode: "lower_pill"` (low caption-zone CTA after the last caption ends). In
-  `"standard"` mode, keep `fact_cards[].top` inside `280..470` (or `1018..1120` during
-  `letterbox_3box`).
-- **Natural framing and privacy blur:** Do not flip zoom/punch-in on every line; use subtle
-  camera moves only where the thought changes, clean grade, and voice at `-14 LUFS`. Set
-  `privacy_blur.enabled: false` unless private chats, names, numbers, or links actually appear
-  on a background screen. Keep `raw_vs_edited_wipe` off for client reels unless a before/after
-  demo wipe is explicitly requested. Real footage only, never AI images, doodles, fake phone
-  or chat screens, or empty/blurred filler boxes.
-- **Local render only:** Never upload, publish, schedule, or overwrite an existing frozen MP4.
+- **Render on your own Mac or workstation**, never on a small server.
+- **Local only.** Never upload, publish, schedule, spend money or overwrite a frozen MP4.
 
-### The 2-turn AI workflow
+### What the checks cover
 
-**Turn 1 (Intake and `edit-plan.json`):**
+The render ends with an automatic check of the finished file. It looks for a frozen picture,
+black pictures or a black or covered last card, flashes at cuts, clipped words (judged by
+sound, not by the transcript), loudness, dead air, format, the safe area, and words on the
+face. Look at the preview picture once, and listen once to the seconds the report lists
+under `warnings`. Do not render again for taste.
 
-1. Run `probe-transcribe` on the raw talking-head video:
-   `python3 "<this skill's folder>/engine/raw_to_reel.py" probe-transcribe --input "<raw.mov>" --out "<workdir>" --prompt "<domain terms>"`
-2. Read `<workdir>/intake.json` and view `<workdir>/intake-grid.png` (1 single image with 200px
-   `y` ruler ticks) to choose clean cuts from `cut_candidates_ge_150ms`, set `privacy_blur.regions`
-   or `pieces[].crop` if any screen or overlay must be hidden, list forbidden competitor names or
-   old numbers in `banned_terms`, and write `<workdir>/edit-plan.json` (structural reference:
-   `engine/examples/sample-reel-plan.json`).
-3. Run fast fail-fast validation (`< 1 s`, stdlib only):
-   `python3 "<this skill's folder>/engine/raw_to_reel.py" validate-plan --plan "<workdir>/edit-plan.json" --assets-dir "<sources_dir>"`
+Two things are options in the plan, not checks:
 
-**Turn 2 (Deterministic render, automated QA, and 1-image sign-off):**
+- `swap`: a word on the picture that the speaker's hand knocks away while another word
+  drops in.
+- `still_screen`: takes the text off a screen behind the speaker. It needs OpenCV and a
+  phone on a stand.
 
-1. Optional fast preview before full render:
-   `python3 "<this skill's folder>/engine/raw_to_reel.py" preview-sheet --plan "<workdir>/edit-plan.json" --assets-dir "<sources_dir>" --out "<workdir>"`
-2. Run `render`:
-   `python3 "<this skill's folder>/engine/raw_to_reel.py" render --plan "<workdir>/edit-plan.json" --assets-dir "<sources_dir>" --out "<workdir>" --concurrency 2 --freeze-dir "<frozen_dir>"`
-3. Read `<workdir>/qa-report.json` and confirm `"status": "PASS"` across all automated gates
-   (ffprobe/bt709/faststart/sync/GPS, loudness, blackdetect, freezedetect, cut clip check, cut
-   dead air `<= 350 ms`, longest internal silence `<= 350 ms`, end hold, banned terms,
-   `safe_area_bounds_pass`, and `face_clearance_pass` when configured).
-4. View the single multi-frame preview PNG (`qa_report.preview_png`, up to 12 frames at
-   `540x960` tiles via `qa.preview_picks`) to confirm framing, legibility, safe zones, eyes and
-   mouth clearance, and zero visual defects.
-
-(The standalone `template/raw-to-reel` Remotion starter remains available as a learning reference
-for students inspecting the underlying components; production reels always use `engine/raw_to_reel.py`.)
+(The `template/raw-to-reel` project is only a starter to learn from. Real reels use the
+engine.)
 
 ## Stage 3: verify the file, not the exit code
 

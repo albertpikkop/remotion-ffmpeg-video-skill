@@ -8,6 +8,7 @@ import os
 import re
 import stat
 import struct
+import subprocess
 import sys
 import tempfile
 import types
@@ -23,8 +24,10 @@ sys.path.insert(0, str(ENGINE_DIR))
 from audio_cuts import (
     crossfade_pcm_segments,
     detect_speech_mask,
+    fade_tail,
     find_silences_between_speech,
     remap_plan_to_timeline,
+    remap_timestamp,
     tighten_pieces_from_waveform,
 )
 from privacy_blur import blur_band_normconv, make_zone_mask
@@ -48,7 +51,8 @@ from schema import (
     map_timeline_to_source,
     validate_plan,
 )
-from spine import _build_aroll_vf
+import spine
+from spine import _build_aroll_vf, _prepare_broll_clip
 
 
 def _base_plan() -> dict:
@@ -59,7 +63,7 @@ def _base_plan() -> dict:
         "width": 1080,
         "height": 1920,
         "caption_y": 1255,
-        "source": {"path": "raw-speaker.mov", "hdr": "auto"},
+        "source": {"path": "raw-speaker.mov"},
         "pieces": [
             {"id": "p1", "start": 0.5, "end": 10.5},
             {"id": "p2", "start": 12.0, "end": 20.0},
@@ -177,7 +181,7 @@ class TestSchemaValidation(unittest.TestCase):
         self.assertTrue(any("crop.x" in e for e in res.errors))
 
         with self.assertRaises(ValueError):
-            _build_aroll_vf(1080, 1920, 30, False, {"x": "100'evil", "y": 0, "w": 500, "h": 500}, False, {})
+            _build_aroll_vf(1080, 1920, 30, {"x": "100'evil", "y": 0, "w": 500, "h": 500})
 
     def test_missing_source_file_fails(self):
         plan = _base_plan()
@@ -249,6 +253,31 @@ class TestSchemaValidation(unittest.TestCase):
         self.assertAlmostEqual(map_source_to_timeline(11.2, tmap), 10.0, places=3)
         self.assertAlmostEqual(map_source_to_timeline(13.0, tmap), 11.0, places=3)
 
+    def test_lines_in_another_order_keep_their_own_times(self) -> None:
+        """A cut may open with a line he said last: every moment still lands on its own piece."""
+        order = {"fps": 30, "end_hold_s": 1.0, "pieces": [
+            {"id": "last_said", "start": 60.0, "end": 64.0}, {"id": "first_said", "start": 10.0, "end": 12.0},
+            {"id": "middle", "start": 30.0, "end": 33.0}]}
+        tmap = compute_timeline(order)
+        self.assertAlmostEqual(map_source_to_timeline(61.0, tmap), 1.0, places=3)
+        self.assertAlmostEqual(map_source_to_timeline(11.0, tmap), 5.0, places=3)
+        self.assertAlmostEqual(map_source_to_timeline(31.0, tmap), 7.0, places=3)
+        # a moment trimmed off a line stays with that line
+        self.assertAlmostEqual(map_source_to_timeline(9.9, tmap), 4.0, places=3)
+        self.assertAlmostEqual(map_source_to_timeline(33.1, tmap), 9.0, places=3)
+        self.assertAlmostEqual(map_source_to_timeline(59.9, tmap), 0.0, places=3)
+
+    def test_a_moment_stays_on_its_own_line_when_the_cut_is_tightened(self) -> None:
+        """The start of a line was trimmed, and another line ends right before it in the recording."""
+        planned = {"fps": 30, "end_hold_s": 1.0, "pieces": [
+            {"id": "answer", "start": 60.0, "end": 64.0}, {"id": "question", "start": 56.0, "end": 59.9}]}
+        tight = {**planned, "pieces": [{"id": "answer_a", "start": 60.6, "end": 62.0}, {"id": "answer_b", "start": 62.5, "end": 64.0},
+                                       {"id": "question", "start": 56.0, "end": 59.9}]}
+        before, after = compute_timeline(planned), compute_timeline(tight)
+        self.assertAlmostEqual(remap_timestamp(0.1, before, after), 0.0, places=3)
+        self.assertAlmostEqual(remap_timestamp(3.0, before, after), 1.4 + 0.5, places=3)
+        self.assertAlmostEqual(remap_timestamp(4.0 + 1.0, before, after), 2.9 + 1.0, places=3)
+
     def test_overlay_mode_clean_talking_head_validation(self):
         plan = _base_plan()
         plan["overlay_mode"] = "clean_talking_head"
@@ -286,7 +315,7 @@ class TestSchemaValidation(unittest.TestCase):
         plan["overlay_mode"] = "clean_talking_head"
         plan["fact_cards"] = []
         plan["end_hold_s"] = 2.0
-        plan["shots"][-1] = {"t0": 18.0, "t1": 20.0, "kind": "end_hold"}
+        plan["shots"][-1] = {"t0": 18.0, "t1": 20.0, "kind": "end_hold", "scaleFrom": 1.0, "scaleTo": 1.04}
         plan["captions"] = [{"t0": 0.0, "t1": 18.15, "text": "Last spoken line"}]
         plan["brand_logo"] = {
             "enabled": True,
@@ -309,6 +338,29 @@ class TestSchemaValidation(unittest.TestCase):
         self.assertTrue(res.ok, f"Clean brand_logo + end_card plan should pass: {res.errors}")
         self.assertTrue(res.summary["brand_logo_enabled"])
         self.assertEqual(res.summary["end_cta_mode"], "end_card")
+
+        # A line under the logo is allowed on the dark card only, must say something, and is read for banned words
+        def with_line(line, style="dark"):
+            lined = copy.deepcopy(plan)
+            lined["end_cta"].update({"tagline": line, "style": style})
+            return validate_plan(lined, Path("."), check_files=False).errors
+
+        self.assertEqual(with_line("Do the work ==the right way=="), [])
+        self.assertTrue(any("end_cta.tagline" in e for e in with_line("Do the work", "light")))
+        self.assertTrue(any("end_cta.tagline" in e for e in with_line("==  ==")))
+        self.assertTrue(any("end_cta.tagline" in e for e in with_line(["Do the work"])))
+        self.assertTrue(any("end_cta.tagline" in e for e in with_line("Call 555-0199-old")))
+        self.assertTrue(any("end_cta.tagline" in e for e in with_line("A forbidden\n==phrase==")))
+
+        # The offer may be the largest text of the card, the line under the logo a small one, and the last line plain text
+        def with_sizes(style="dark", **more):
+            sized = copy.deepcopy(plan)
+            sized["end_cta"].update({"tagline": "Do the work", "style": style, **more})
+            return validate_plan(sized, Path("."), check_files=False).errors
+
+        self.assertEqual(with_sizes(tagline_size=42, title_size=144, button=False), [])
+        for wrong in ({"tagline_size": 12}, {"title_size": 400}, {"title_size": "large"}, {"button": "no"}):
+            self.assertTrue(any(f"end_cta.{next(iter(wrong))}" in e for e in with_sizes(**wrong)), wrong)
 
         # Caption clashing with end_card start_s must fail
         clash = copy.deepcopy(plan)
@@ -456,8 +508,8 @@ class TestSchemaValidation(unittest.TestCase):
         plan["caption_emphasis_scale"] = 1.22
         plan["caption_animation"] = "calm"
         plan["captions"] = [
-            {"t0": 0.0, "t1": 2.0, "text": "se ==6.5== diya."},
-            {"t0": 2.0, "t1": 4.0, "text": "aur kya ==nahi karna==."},
+            {"t0": 0.0, "t1": 2.0, "text": "only ==two spoons==."},
+            {"t0": 2.0, "t1": 4.0, "text": "and then ==wait a bit==."},
         ]
         plan["qa"] = {
             "safe_area": {
@@ -604,7 +656,11 @@ class TestCutGapFreezeAndEnvCompat(unittest.TestCase):
 
         words_clipped = copy.deepcopy(words)
         words_clipped[0]["e"] = 9.94
-        res_fail = evaluate_cut_gaps([10.0], words_clipped, rms, floor_db=-48.0, dur_s=20.0, min_cut_gap_ms=150, min_end_hold_s=0.5)
+        stretched = evaluate_cut_gaps([10.0], words_clipped, rms, floor_db=-48.0, dur_s=20.0, min_cut_gap_ms=150, min_end_hold_s=0.5)
+        self.assertFalse(stretched["cuts"][0]["clipped"], "200 ms of real quiet: Whisper only stretched the word")
+        rms_close = rms.copy()
+        rms_close[950:991] = -20.0  # 90 ms of quiet: too little to overrule Whisper
+        res_fail = evaluate_cut_gaps([10.0], words_clipped, rms_close, floor_db=-48.0, dur_s=20.0, min_cut_gap_ms=150, min_end_hold_s=0.5)
         self.assertFalse(res_fail["all_cuts_pass"])
         self.assertTrue(res_fail["cuts"][0]["clipped"])
         self.assertEqual(res_fail["cuts"][0]["whisper_gap_ms"], 60)
@@ -743,7 +799,7 @@ class TestCutGapFreezeAndEnvCompat(unittest.TestCase):
         plan["qa"] = {"min_end_hold_s": 0.30, "max_end_hold_s": 0.65}
         res = validate_plan(plan, Path("."), check_files=False)
         self.assertTrue(res.ok, f"Short end_hold plan should validate cleanly: {res.errors}")
-        self.assertEqual(res.warnings, [])
+        self.assertEqual([w for w in res.warnings if "end_hold" in w], [])
         tmap = compute_timeline(plan)
         self.assertEqual(tmap["end_hold_frames"], 6)
         self.assertAlmostEqual(tmap["end_hold_s"], 0.2, places=3)
@@ -804,6 +860,110 @@ class TestCutGapFreezeAndEnvCompat(unittest.TestCase):
         self.assertEqual(len(jn), 9600)
         rms_mid = float(np.sqrt(np.mean(jn[4800 - pre_h : 4800 + post_h] ** 2)))
         self.assertTrue(0.08 <= rms_mid <= 0.12, f"Unexpected crossfade noise RMS {rms_mid}")
+
+    def test_a_noisy_tail_is_brought_down_before_the_join(self):
+        said = np.ones(1000, dtype=np.float32)
+        faded = fade_tail(said, fade_samples=400, handle_samples=100)
+        self.assertTrue(np.all(faded[:500] == 1.0), "the words stay as they were recorded")
+        self.assertTrue(np.all(np.diff(faded[500:900]) <= 0))
+        self.assertTrue(np.allclose(faded[899:], 0.25, atol=0.01))
+        self.assertTrue(np.all(said == 1.0), "the piece handed in is not changed")
+        self.assertTrue(np.array_equal(fade_tail(said, 0, 100), said))
+
+    def test_tail_fade_is_kept_checked_and_only_used_where_asked(self):
+        plan = _base_plan()
+        self.assertTrue(all(p["tail_fade_ms"] == 0 for p in compute_timeline(plan)["pieces"]))
+        first, *rest = plan["pieces"]
+        asked = {**plan, "pieces": [{**first, "tail_fade_ms": 150}, *rest]}
+        self.assertEqual([p["tail_fade_ms"] for p in compute_timeline(asked)["pieces"]][0], 150)
+        self.assertTrue(validate_plan(asked, Path("."), check_files=False).ok)
+        for wrong in (-1, 400, "long"):
+            bad = {**plan, "pieces": [{**first, "tail_fade_ms": wrong}, *rest]}
+            self.assertTrue(any("tail_fade_ms" in e for e in validate_plan(bad, Path("."), check_files=False).errors), wrong)
+
+    def test_a_split_line_fades_only_at_its_very_end(self):
+        rms = np.full(1000, -49.0, dtype=np.float32)
+        rms[140:340] = rms[410:750] = -14.0
+        tight, _ = tighten_pieces_from_waveform([{"id": "p1", "start": 0.5, "end": 8.5, "tail_fade_ms": 150}], rms, floor_db=-49.0, fps=30)
+        self.assertEqual([p.get("tail_fade_ms", 0) for p in tight], [0, 150])
+
+    def test_a_pause_that_is_meant_stays_in_the_cut(self):
+        rms = np.full(1000, -49.0, dtype=np.float32)
+        rms[140:340] = rms[410:600] = -14.0
+        rms[760:900] = -14.0
+        pieces = [{"id": "p1", "start": 1.0, "end": 7.2, "beat_ms": 800}, {"id": "p2", "start": 7.4, "end": 9.4}]
+        tight, _ = tighten_pieces_from_waveform(pieces, rms, floor_db=-49.0, fps=30)
+        self.assertEqual([p.get("beat_ms", 0) for p in tight], [0, 800, 0], "only the end of the line keeps the pause")
+        self.assertAlmostEqual(tight[1]["end"] - 6.0, 0.95, delta=0.04)
+        self.assertAlmostEqual(tight[0]["end"] - 3.4, 0.15, delta=0.04)
+        short, _ = tighten_pieces_from_waveform([{**pieces[0], "end": 6.4}, pieces[1]], rms, floor_db=-49.0, fps=30)
+        self.assertLessEqual(short[1]["end"], 6.4 + 1 / 30, "never past the end of the piece")
+
+    def test_a_small_noise_in_a_pause_that_is_meant_does_not_cut_it_short(self):
+        rms = np.full(1000, -49.0, dtype=np.float32)
+        rms[140:340] = rms[410:600] = rms[760:900] = -14.0
+        rms[645:665] = -20.0  # half a second after his last word something clicks
+        pieces = [{"id": "p1", "start": 1.0, "end": 6.95, "beat_ms": 800}, {"id": "p2", "start": 7.4, "end": 9.4}]
+        tight, _ = tighten_pieces_from_waveform(pieces, rms, floor_db=-49.0, fps=30)
+        self.assertEqual([p.get("beat_ms", 0) for p in tight], [0, 800, 0])
+        self.assertAlmostEqual(tight[1]["end"] - 6.0, 0.95, delta=0.04)
+
+    def test_a_pause_that_is_meant_is_checked_and_kept_in_the_timeline(self):
+        plan = _base_plan()
+        first, *rest = plan["pieces"]
+        asked = {**plan, "pieces": [{**first, "beat_ms": 700}, *rest]}
+        self.assertEqual([p["beat_ms"] for p in compute_timeline(asked)["pieces"]], [700, *([0] * len(rest))])
+        self.assertTrue(validate_plan(asked, Path("."), check_files=False).ok)
+        for wrong in (-1, 5000, "long", True):
+            bad = {**plan, "pieces": [{**first, "beat_ms": wrong}, *rest]}
+            self.assertTrue(any("beat_ms" in e for e in validate_plan(bad, Path("."), check_files=False).errors), wrong)
+
+    def test_only_the_pause_that_is_meant_may_be_long(self):
+        rms = np.full(900, -49.0, dtype=np.float32)
+        rms[10:200] = rms[300:500] = rms[600:800] = -14.0
+        words = [{"s": 0.1, "e": 2.0, "w": "one"}, {"s": 3.0, "e": 5.0, "w": "two"}, {"s": 6.0, "e": 8.0, "w": "three"}]
+        cuts = [2.93, 5.93]
+        strict = evaluate_cut_gaps(cuts, words, rms, -49.0, 9.0)
+        self.assertFalse(strict["all_cuts_no_dead_air"] or strict["all_silences_pass"])
+        one = evaluate_cut_gaps(cuts, words, rms, -49.0, 9.0, beats=[(2.93, 800)])
+        self.assertEqual([c["pass"] for c in one["cuts"]], [True, False])
+        self.assertEqual([s["start_s"] for s in one["silences_over_max"]], [5.0])
+        both = evaluate_cut_gaps(cuts, words, rms, -49.0, 9.0, beats=[(2.93, 800), (5.93, 800)])
+        self.assertTrue(both["all_cuts_pass"] and both["all_silences_pass"])
+
+    def test_a_slip_is_cut_out_inside_a_sentence(self):
+        rms = np.full(1000, -54.0, dtype=np.float32)
+        rms[100:900] = -18.0  # one breath; at 5.07 s and 5.33 s the sound dips between two words
+        rms[505:509] = rms[532:535] = -36.0
+        pieces = [{"id": "p1", "start": 0.9, "end": 5.075, "runs_on": True}, {"id": "p2", "start": 5.335, "end": 9.4}]
+        tight, _ = tighten_pieces_from_waveform(pieces, rms, floor_db=-54.0, fps=30)
+        self.assertAlmostEqual(tight[0]["end"], 5.075, places=4)
+        self.assertAlmostEqual(tight[1]["start"], 5.335, places=4)
+        self.assertAlmostEqual((tight[0]["end"] - tight[0]["start"]) * 30, tight[0]["frames"], places=3)
+        self.assertTrue(0.03 <= 1.0 - tight[0]["start"] <= 0.08, "his first word is not touched")
+        split = [*rms[:300], *([-54.0] * 60), *rms[360:]]
+        parts, _ = tighten_pieces_from_waveform(pieces, np.array(split, dtype=np.float32), floor_db=-54.0, fps=30)
+        self.assertEqual([p.get("runs_on", False) for p in parts], [False, True, False], "only its very end runs on")
+
+    def test_a_join_that_runs_on_has_no_pause_but_must_lie_in_a_dip(self):
+        rms = np.full(900, -54.0, dtype=np.float32)
+        rms[10:800] = -18.0
+        words = [{"s": 0.1, "e": 2.98, "w": "slowly"}, {"s": 3.02, "e": 8.0, "w": "pour"}]
+        loud = evaluate_cut_gaps([3.0], words, rms, -54.0, 9.0, run_ons=[3.0])
+        self.assertTrue(loud["cuts"][0]["clipped"], "a cut through a vowel is heard")
+        rms[299:301] = -27.0  # two words of one breath: the dip between them lasts only 0.02 s
+        self.assertTrue(evaluate_cut_gaps([3.0], words, rms, -54.0, 9.0, run_ons=[3.0])["all_cuts_pass"])
+        self.assertTrue(evaluate_cut_gaps([3.1], words, rms, -54.0, 9.0, run_ons=[3.1])["cuts"][0]["clipped"], "a tenth of a second beside it")
+        self.assertFalse(evaluate_cut_gaps([3.0], words, rms, -54.0, 9.0)["all_cuts_pass"], "every other join keeps its pause")
+
+    def test_running_on_is_checked_and_kept_in_the_timeline(self):
+        plan = _base_plan()
+        first, second, *rest = plan["pieces"] if len(plan["pieces"]) > 1 else [plan["pieces"][0], {"id": "extra", "start": 1.0, "end": 2.0}]
+        asked = {**plan, "pieces": [{**first, "runs_on": True}, second, *rest]}
+        self.assertEqual([p["runs_on"] for p in compute_timeline(asked)["pieces"]][:2], [True, False])
+        self.assertFalse(any("runs_on" in e for e in validate_plan(asked, Path("."), check_files=False).errors))
+        for bad in ([{**first, "runs_on": "yes"}, second], [{**first, "runs_on": True, "beat_ms": 300}, second], [first, {**second, "runs_on": True}]):
+            self.assertTrue(any("runs_on" in e for e in validate_plan({**plan, "pieces": bad}, Path("."), check_files=False).errors))
 
     def test_banned_terms_transcript_check(self):
         counts = check_banned_terms_text(
@@ -914,6 +1074,82 @@ class TestCutGapFreezeAndEnvCompat(unittest.TestCase):
         blurred = blur_band_normconv(rgb, bg, blur_radius=3.5, downsample=4)
         self.assertLess(float(blurred[80, 92, 0]), 5.0)
         self.assertGreater(float(blurred[80, 92, 2]), 180.0)
+
+    def test_the_blur_can_be_used_on_his_own_picture_too(self):
+        # an import inside the function once hid the one at the top, and every blur of the main picture failed
+        self.assertNotIn("run_privacy_blur", spine.build_and_render.__code__.co_varnames)
+
+    def test_broll_blur_regions_schema_validation(self):
+        plan = _base_plan()
+        plan["broll"][0]["blur_regions"] = [
+            {"x": 0, "y": 0, "w": 1080, "h": 600, "sigma": 28},
+        ]
+        res = validate_plan(plan, Path("."), check_files=False)
+        self.assertTrue(res.ok, res.errors)
+
+        bad_plan = copy.deepcopy(plan)
+        bad_plan["broll"][0]["blur_regions"] = [
+            {"x": -10, "y": 0, "w": 100, "h": 100},
+            {"x": 0, "y": 0, "w": 100, "h": 100, "sigma": 120.0},
+        ]
+        bad_res = validate_plan(bad_plan, Path("."), check_files=False)
+        self.assertFalse(bad_res.ok)
+        self.assertTrue(any("invalid rect" in e for e in bad_res.errors))
+        self.assertTrue(any("sigma=" in e for e in bad_res.errors))
+
+        pb_plan = _base_plan()
+        pb_plan["broll"][0]["privacy_blur"] = {
+            "enabled": True,
+            "blur_radius": 5.0,
+            "regions": [{"x0": 0, "y0": 0, "x1": 1080, "y1": 800, "feather": 24}],
+        }
+        pb_res = validate_plan(pb_plan, Path("."), check_files=False)
+        self.assertTrue(pb_res.ok, pb_res.errors)
+
+        pb_bad = copy.deepcopy(pb_plan)
+        pb_bad["broll"][0]["privacy_blur"]["regions"] = [{"x0": 0, "y0": 0, "x1": 2000, "y1": 800}]
+        pb_bad_res = validate_plan(pb_bad, Path("."), check_files=False)
+        self.assertFalse(pb_bad_res.ok)
+        self.assertTrue(any("privacy_blur.regions[0]" in e for e in pb_bad_res.errors))
+
+    def test_broll_blur_regions_ffmpeg_selective_blur(self):
+        with tempfile.TemporaryDirectory() as td:
+            td_p = Path(td)
+            src = td_p / "stripes.mp4"
+            dst = td_p / "blurred.mp4"
+            # Generate 240x320 vertical stripes in top and bottom halves
+            w, h = 240, 320
+            img = np.zeros((h, w, 3), dtype=np.uint8)
+            for x in range(0, w, 8):
+                if (x // 8) % 2 == 0:
+                    img[:, x : x + 4, :] = 240
+            raw_p = td_p / "stripes.rgb"
+            raw_p.write_bytes(img.tobytes() * 6)
+            subprocess.check_call([
+                "ffmpeg", "-v", "error", "-y",
+                "-f", "rawvideo", "-pix_fmt", "rgb24", "-s", f"{w}x{h}", "-r", "30",
+                "-i", str(raw_p),
+                "-c:v", "libx264", "-pix_fmt", "yuv420p", "-crf", "12", str(src),
+            ])
+
+            _prepare_broll_clip(
+                src=src,
+                dst=dst,
+                speed=1.0,
+                width=w,
+                height=h,
+                fps=30,
+                blur_regions=[{"x": 0, "y": 0, "w": w, "h": h // 2, "sigma": 18.0}],
+            )
+            out_rgb = subprocess.check_output([
+                "ffmpeg", "-v", "error", "-i", str(dst),
+                "-frames:v", "1", "-f", "rawvideo", "-pix_fmt", "rgb24", "-",
+            ])
+            frame = np.frombuffer(out_rgb, dtype=np.uint8).reshape(h, w, 3)
+            top_std = float(frame[20:140, 20:220, 0].std())
+            bot_std = float(frame[180:300, 20:220, 0].std())
+            self.assertLess(top_std, 15.0, f"Blurred top region still sharp: std={top_std}")
+            self.assertGreater(bot_std, 80.0, f"Unblurred bottom region lost sharpness: std={bot_std}")
 
 
 class TestPublicRepoSafetyAndPackaging(unittest.TestCase):

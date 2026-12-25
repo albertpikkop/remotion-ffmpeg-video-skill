@@ -1,6 +1,29 @@
 # Changelog
 
-## Unreleased
+## v0.6.0, 25 December 2026
+
+What is new for a user of the Raw to Reel engine:
+
+- **A short plan.** You listen to the recording once, write one short plan file (`short.json`),
+  and `make-plan` builds the full plan for you. Then one preview, one render, one check. It
+  is much faster than before, and you write no code for a reel. Start with `engine/SKILL.md`.
+- **The colours of your footage are never changed.** No grade, and nothing dark laid over the
+  picture. A plan that asks for it is refused. iPhone HDR clips go through Apple's own
+  converter on a Mac.
+- **More checks on the finished video.** It now looks for a frozen picture, black pictures or
+  a black or covered last card, flashes at cuts, clipped words judged by sound (not only by
+  the transcript), and words on the face.
+- **Two new options in the plan** (they are not checks): `swap` puts a word on the picture
+  that the speaker's hand knocks away while another word drops in, and `still_screen` takes
+  the text off a screen behind the speaker (it needs OpenCV and a phone on a stand).
+- **New documents:** `engine/SHORT-PLAN.md` (how to write the short plan) and
+  `engine/REFERENCE.md` (every setting and check). `SKILL.md` and
+  `references/raw-to-reel.md` now describe this short way, and the old advice about a "clean
+  grade" is gone.
+- Earlier changes that were waiting for a release (below, under "Earlier engine changes")
+  are part of this version.
+
+### Earlier engine changes in this version
 
 - `engine/raw_to_reel.py` eyes-and-mouth `face_clearance` QA gate, fast `preview-sheet`, brand caption styling, and B-roll focus cropping:
   - Extends `qa.safe_area` in `schema.py` and `qa.py` to measure `memory_points` bounds and enforce
