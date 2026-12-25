@@ -57,14 +57,14 @@ it, and ends with the noguess check.
 - `skills/remotion-ffmpeg-video/SKILL.md`: the stages. The machine first, the brief, the
   build, the script-first `engine/raw_to_reel.py` standard, verify the file, the handoff and the
   check.
-- `skills/remotion-ffmpeg-video/engine/`: **`raw_to_reel.py`**, the single script-first
-  Raw-to-Reel standard (2 tiny AI turns: compact `edit-plan.json` + 1-image preview check; zero
-  custom Remotion or FFmpeg code written per reel). Includes `schema.py`, `spine.py`, `qa.py`,
-  `privacy_blur.py`, `remotion_env.py`, macOS Apple Vision `matte.swift`, locked Remotion
-  `template/`, `examples/sample-reel-plan.json`, bundled Inter fonts (`Inter-OFL.txt`), and unit
-  tests (`tests/test_engine.py`). Any new video effect upgrades `engine/raw_to_reel.py` + locked
-  `engine/template/`, never one-off code per reel. Heavy rendering always runs on a local Mac or
-  workstation, never low-RAM production servers.
+- `skills/remotion-ffmpeg-video/engine/`: **`raw_to_reel.py`**, the Raw-to-Reel engine. The
+  short way: one listening, one short plan (`make-plan`), one preview, one render, one check.
+  No code to write per reel. Start with `engine/SKILL.md`, then `engine/SHORT-PLAN.md` for the
+  plan and `engine/REFERENCE.md` for every setting and check. It has the locked Remotion
+  `template/`, a made-up example in `examples/`, bundled Inter fonts (`Inter-OFL.txt`) and unit
+  tests in `tests/`. The colours of your footage are never changed. Any new video effect goes
+  into the engine, never into one-off code per reel. Heavy rendering runs on a local Mac or
+  workstation, never on a small server.
 - `references/remotion.md` and `references/ffmpeg.md`: the composition rules and the media
   commands, written on one line with double quotes so they paste into Windows and Mac alike.
 - `scripts/media_audit.py`: probes and decodes a file; `PASS` only after a clean full decode.

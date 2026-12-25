@@ -4,19 +4,15 @@ The script-first recipe for turning one raw talking-head phone video plus your o
 verified 30 to 50 second vertical 1080x1920 reel or ad on your own MacBook or local workstation
 (never on low-RAM production servers).
 
-The single standard engine lives in this skill's `engine/` folder (`engine/raw_to_reel.py` +
-locked `engine/template/`; see [`engine/README.md`](../engine/README.md)):
+The engine lives in this skill's `engine/` folder (`engine/raw_to_reel.py` and a locked
+Remotion template). The short way is: one listening, one short plan (`make-plan`), one
+preview, one render, one check. The steps are in `engine/SKILL.md`, the plan format in
+`engine/SHORT-PLAN.md`, and every setting and check in `engine/REFERENCE.md`.
 
-- **2 tiny AI turns, zero custom code per reel:** Turn 1 runs `probe-transcribe`, writes one
-  compact `edit-plan.json` (reference: `engine/examples/sample-reel-plan.json`), and validates it
-  in `< 1 s` with `validate-plan`. Turn 2 runs `render` (deterministic A-roll spine with waveform
-  pause tightening and equal-power crossfade, optional macOS Apple Vision privacy blur, B-roll
-  prep, locked Remotion template, bt709 mux, 9-gate automated QA, and `chmod 444` freeze) and
-  verifies `qa-report.json` + 1 single 6-frame preview PNG.
-- **Upgrade the shared engine, never fork per reel:** Any new effect or editing capability goes
-  into `engine/raw_to_reel.py` and `engine/template/`, never one-off TSX or Python per reel.
-- **Learning reference:** `template/raw-to-reel` remains included for students inspecting the
-  standalone starter components; production reels always use `engine/raw_to_reel.py`.
+- **Never fork the engine per reel.** A new effect goes into `engine/`, never into one-off
+  code for one video.
+- **Learning reference:** `template/raw-to-reel` is a standalone starter for learning how the
+  parts work. Real reels use the engine.
 
 - **Common name:** a talking-head retention edit with real B-roll and kinetic captions.
 - **What makes it different:** real footage runs in every box, every cut sits in verified silence
@@ -33,14 +29,15 @@ locked `engine/template/`; see [`engine/README.md`](../engine/README.md)):
   so no cards sit over the speaker's head or forehead; keep face and head clear, and keep captions
   low below the chin and never over the mouth.
 - **Natural camera movement.** Do not flip punch-in zoom on every line. Use subtle moves only
-  where the thought changes, clean grade, and voice at -14 LUFS.
+  where the thought changes. The colours of the footage are never changed: no grade, no
+  colour table, nothing dark laid over the picture. Voice at -14 LUFS.
 - **Clean cuts with no dead air.** Trim outgoing tails, incoming lead-ins, and long intra-piece
   reading pauses from the real audio waveform (`source.pause_tightening.enabled: true`) and join
   audio with a short centered equal-power crossfade (`crossfade_ms: 20`). Aim for a natural 160
   to 260 ms beat; QA fails on any clipped word (`< 150 ms`) or dead air above `350 ms` at a cut
   or anywhere inside speech.
 - **3 or 4 effects**, each 1.5 to 3 s, each where your words fit it:
-  - **Raw vs edited:** a wipe from the ungraded raw take of the same words, in sync, into the
+  - **Raw vs edited:** a wipe from the raw take of the same words, in sync, into the
     finished frame, with the sides labelled "Raw" and "Edited".
   - **Picture-in-picture:** running B-roll from your own work with you in a rounded window, or
     the other way round.
@@ -66,7 +63,7 @@ locked `engine/template/`; see [`engine/README.md`](../engine/README.md)):
    says "not person" so nothing private is readable at 1:1 or 2x zoom, with no halo and no
    flicker while you, your hair, and your hands stay sharp. Never enlarge a screen area. If you
    cannot cover it, crop it out.
-5. **Text inside the safe area.** On 1080x1920, all text between y 270 and y 1248, so the app's
+5. **Text inside the safe area.** On 1080x1920, all text between y 270 and y 1248 (in an engine ad: y 285 to 1248 and 65 px from the sides), so the app's
    own buttons and caption never cover it. Key content also inside the centre 1080x1350, for
    the 4:5 feed crop.
 6. **Check the render itself.** The plan is not the proof. Transcribe the rendered file with
@@ -91,8 +88,9 @@ spec, not a chain of fixes.
 ```
 # <Name of the reel>: edit my raw recording into a <30 to 50> s vertical reel (Raw to Reel)
 
-Use the remotion-ffmpeg-video skill with engine/raw_to_reel.py (2-turn JSON workflow, zero
-custom Remotion or FFmpeg code per reel). Work on this laptop or local workstation only, never on
+Use the remotion-ffmpeg-video skill and its engine (engine/SKILL.md: one listening, one short
+plan with make-plan, one preview, one render, one check; zero custom Remotion or FFmpeg code
+per reel). Work on this laptop or local workstation only, never on
 a low-RAM server. Ask me before any download or install. Publish nothing and spend nothing.
 
 ## Why

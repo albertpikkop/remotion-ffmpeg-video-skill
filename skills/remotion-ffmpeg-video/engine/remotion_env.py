@@ -31,7 +31,7 @@ def find_local_remotion_node_modules() -> Path:
 
     # Walk up from current working directory for a local project node_modules
     cwd = Path.cwd().resolve()
-    for ancestor in (cwd, *cwd.parents[:4]):
+    for ancestor in (cwd, *list(cwd.parents)[:4]):  # before Python 3.10 these cannot be sliced themselves
         candidates.append(ancestor / "node_modules")
 
     for c in candidates:

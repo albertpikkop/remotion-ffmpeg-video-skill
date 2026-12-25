@@ -8,12 +8,6 @@
   "caption_y": 1255,
   "source": {
     "path": "raw-speaker.mov",
-    "hdr": "auto",
-    "color_grade": {
-      "contrast": 1.06,
-      "saturation": 1.08,
-      "gamma": 0.95
-    },
     "audio_polish": {
       "enabled": true,
       "crossfade_ms": 20,

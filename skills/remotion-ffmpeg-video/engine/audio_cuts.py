@@ -1,12 +1,15 @@
 """Waveform-driven speech detection, pause tightening, timeline remapping, and audio crossfades."""
 from __future__ import annotations
 
+import itertools
 import math
 import subprocess
 from pathlib import Path
 from typing import Any
 
 import numpy as np
+
+import headline_panel
 
 
 def extract_mono_f32(media_path: Path, sample_rate: int = 16000) -> np.ndarray:
@@ -190,6 +193,12 @@ def find_silences_between_speech(
     return silences
 
 
+def _free_names(piece_id: str, count: int, taken: set[str]) -> list[str]:
+    """Names for the parts of a piece: "p1_a", "p1_b" and so on, without the ones the plan has given to other pieces."""
+    letters = (chr(97 + n) if n < 26 else str(n + 1) for n in itertools.count())
+    return list(itertools.islice((name for name in (f"{piece_id}_{letter}" for letter in letters) if name not in taken), count))
+
+
 def tighten_pieces_from_waveform(
     pieces: list[dict[str, Any]],
     rms_db: np.ndarray,
@@ -203,6 +212,9 @@ def tighten_pieces_from_waveform(
 
     Aims for a natural beat (default 150 ms tail + 70 ms lead = ~220 ms) across every cut and
     every tightened internal pause, without clipping outgoing word endings or incoming onsets.
+    The last "beat_ms" of a piece are a pause that is meant (the answer lands after his question): kept as filmed,
+    so a small noise in it is not taken for speech and the pause is not cut short.
+    A piece that "runs_on" ends exactly where the plan says: a slip was cut out there, in the middle of his sentence.
     """
     cfg = config or {}
     target_tail_s = float(cfg.get("target_tail_ms", 150)) / 1000.0
@@ -220,6 +232,7 @@ def tighten_pieces_from_waveform(
     report: list[dict[str, Any]] = []
 
     num_pieces = len(pieces)
+    planned_ids = {str(p.get("id") or f"p{n + 1}") for n, p in enumerate(pieces)}
     for idx, p in enumerate(pieces):
         pid = str(p.get("id") or f"p{idx + 1}")
         p_start = float(p["start"])
@@ -228,7 +241,8 @@ def tighten_pieces_from_waveform(
         else:
             p_end = float(p["end"])
 
-        islands = find_speech_islands(mask, frame_ms=frame_ms, start_s=p_start, end_s=p_end)
+        beat_s = float(p.get("beat_ms", 0)) / 1000.0
+        islands = find_speech_islands(mask, frame_ms=frame_ms, start_s=p_start, end_s=p_end - beat_s)
         if not islands:
             # Keep non-speech/reaction piece untouched
             kept = dict(p)
@@ -261,6 +275,7 @@ def tighten_pieces_from_waveform(
         is_first_piece = idx == 0
         is_last_piece = idx == num_pieces - 1
         sub_ids: list[str] = []
+        names = _free_names(pid, len(groups), planned_ids)
 
         for g_idx, grp in enumerate(groups):
             onset = grp[0][0]
@@ -270,6 +285,8 @@ def tighten_pieces_from_waveform(
             is_very_last = is_last_piece and g_idx == len(groups) - 1
             lead_s = first_lead_s if is_very_first else target_lead_s
             tail_s = last_tail_s if is_very_last else target_tail_s
+            if g_idx == len(groups) - 1:
+                tail_s += beat_s
 
             # Respect piece boundaries and adjacent split midpoints so sub-pieces never overlap
             lower_bound = p_start if g_idx == 0 else (groups[g_idx - 1][-1][1] + onset) / 2.0
@@ -287,12 +304,20 @@ def tighten_pieces_from_waveform(
                 nframes = max(1, int(math.floor((max_src_s - new_start) * fps)))
                 aligned_end = new_start + nframes / float(fps)
 
-            sub_id = pid if len(groups) == 1 else f"{pid}_{chr(97 + g_idx)}" if g_idx < 26 else f"{pid}_{g_idx + 1}"
+            runs_on = bool(p.get("runs_on")) and g_idx == len(groups) - 1
+            if runs_on:  # whole frames up to that very moment; the start gives way, by less than a frame
+                nframes = max(1, int(math.floor((p_end - new_start) * fps + 1e-6)))
+                new_start, aligned_end = p_end - nframes / float(fps), p_end
+
+            sub_id = pid if len(groups) == 1 else names[g_idx]
             sub_piece = dict(p)
             sub_piece["id"] = sub_id
             sub_piece["start"] = round(new_start, 6)
             sub_piece["end"] = round(aligned_end, 6)
             sub_piece["frames"] = nframes
+            if g_idx < len(groups) - 1:
+                for asked in ("tail_fade_ms", "beat_ms", "runs_on"):  # meant for the end of the line, not for a pause inside it
+                    sub_piece.pop(asked, None)
             tightened.append(sub_piece)
             sub_ids.append(sub_id)
 
@@ -307,13 +332,24 @@ def tighten_pieces_from_waveform(
     return tightened, report
 
 
+def _made_from(piece_id: str, orig_timeline: dict[str, Any], new_timeline: dict[str, Any]) -> list[dict[str, Any]]:
+    """What the tightening made out of one piece of the plan: "p4" itself, or "p4_a", "p4_b" and so on."""
+    planned = {p["id"] for p in orig_timeline["pieces"]}
+    return [p for p in new_timeline["pieces"]
+            if p["id"] == piece_id or (p["id"] not in planned and p["id"].rpartition("_")[0] == piece_id)]
+
+
 def remap_timestamp(
     t_orig: float,
     orig_timeline: dict[str, Any],
     new_timeline: dict[str, Any],
 ) -> float:
-    """Monotonically map an output timestamp from an original timeline onto a tightened timeline."""
-    from schema import map_source_to_timeline, map_timeline_to_source
+    """Map an output timestamp from an original timeline onto a tightened timeline.
+
+    A moment stays inside its own piece. The pieces may stand in another order than they were recorded, and then the
+    piece that is nearest in the recording can be a different one.
+    """
+    from schema import map_source_to_timeline
 
     orig_speech_end = orig_timeline["pieces"][-1]["out_end"] if orig_timeline["pieces"] else 0.0
     new_speech_end = new_timeline["pieces"][-1]["out_end"] if new_timeline["pieces"] else 0.0
@@ -322,8 +358,10 @@ def remap_timestamp(
     if t_orig >= orig_speech_end - 1e-4:
         return round(min(new_total, max(0.0, new_speech_end + (t_orig - orig_speech_end))), 4)
 
-    t_src = map_timeline_to_source(t_orig, orig_timeline)
-    t_new = map_source_to_timeline(t_src, new_timeline)
+    piece = next(p for p in orig_timeline["pieces"] if t_orig <= p["out_end"] + 1e-4)
+    t_src = piece["src_start"] + max(0.0, t_orig - piece["out_start"])
+    own = _made_from(piece["id"], orig_timeline, new_timeline)
+    t_new = map_source_to_timeline(t_src, {"pieces": own} if own else new_timeline)
     return round(min(new_total, max(0.0, t_new)), 4)
 
 
@@ -424,6 +462,10 @@ def remap_plan_to_timeline(
             ]
         out["memory_points"] = mp
 
+    # Remap headline_panel pages, words and squares
+    if headline_panel.is_enabled(plan):
+        out["headline_panel"] = headline_panel.remap_panel(plan["headline_panel"], rmap, plan.get("shots") or [])
+
     # Remap qa.preview_picks
     if isinstance(plan.get("qa"), dict):
         qa_copy = dict(plan["qa"])
@@ -434,6 +476,22 @@ def remap_plan_to_timeline(
             ]
         out["qa"] = qa_copy
 
+    return out
+
+
+TAIL_FADE_GAIN = 0.25  # -12 dB: room noise goes under the next line, it never drops to dead silence
+
+
+def fade_tail(segment: np.ndarray, fade_samples: int, handle_samples: int) -> np.ndarray:
+    """Bring down the room noise left after the last word of a piece. handle_samples: the part that overlaps the next piece."""
+    out = np.array(segment, dtype=np.float32)
+    end = max(0, len(out) - max(0, handle_samples))
+    start = max(0, end - fade_samples)
+    if fade_samples <= 0 or start >= end:
+        return out
+    ease = 0.5 * (1.0 - np.cos(np.linspace(0.0, np.pi, end - start, dtype=np.float32)))
+    out[start:end] *= 1.0 - (1.0 - TAIL_FADE_GAIN) * ease
+    out[end:] *= TAIL_FADE_GAIN
     return out
 
 

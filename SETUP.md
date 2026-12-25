@@ -13,3 +13,13 @@ needs, from that list:
 The skill scaffolds the Remotion project itself (`npx create-video@latest <folder> --blank`),
 installs its packages and the render browser, and asks before each install. The first render
 browser download is a few hundred megabytes and looks stuck for a minute; that is normal.
+
+## Only for the Raw to Reel engine
+
+A first video does not need this. The engine in `skills/remotion-ffmpeg-video/engine/` needs
+more: Python 3.10 or newer with `numpy` and `Pillow`, and `faster-whisper` with the `large-v3`
+model. The listening step uses `mobiuslabsgmbh/faster-whisper-large-v3-turbo` if it is
+there and otherwise `large-v3`. The check of the finished video always needs `large-v3`. A Mac with the Xcode command line tools (`swiftc`) is needed for
+iPhone HDR clips. The full list is in `skills/remotion-ffmpeg-video/engine/README.md`, under
+the requirements table. The engine downloads nothing by itself: without a model it stops and says so. To let it
+fetch the models once, set `RAW_TO_REEL_ALLOW_WHISPER_DOWNLOAD=1`.
