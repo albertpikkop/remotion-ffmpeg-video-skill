@@ -13,6 +13,8 @@ PAD_X, PAD_TOP, PAD_BOTTOM, BORDER = 34.0, 15.0, 17.0, 2.0
 INNER = MAX_WIDTH - 2 * (PAD_X + BORDER)
 NORMAL_LINE = 1.21  # CSS line-height "normal" for Inter
 HIGHLIGHT_PAD = 28.0  # the highlighted run has 14 px of padding on each side
+RISE = 14.0  # the card comes in from 14 px above its top (translateY in Reel.tsx)
+MIN_SECONDS = 2.5  # a card must stand long enough to be read once slowly
 LINES = (  # field, font, size px, line height, letter spacing px, space above, upper case
     ("kicker", "Inter-ExtraBold.ttf", 27.0, NORMAL_LINE, 2.2, 0.0, True),
     ("headline", "Inter-Black.ttf", 48.0, 1.14, 0.0, 5.0, False),
@@ -31,7 +33,7 @@ def line_widths(card: dict[str, Any]) -> list[tuple[str, float]]:
     for field, font, size, _, spacing, _, upper in LINES:
         text = str(card.get(field) or "")
         if text.strip():
-            marked = text.count("==") // 2 + len(card.get("highlights") or []) if field == "headline" else 0
+            marked = (text.count("==") // 2 + sum(text.count(str(h)) for h in card.get("highlights") or [] if str(h))) if field == "headline" else 0
             out.append((field, _width(text.replace("==", ""), font, size, spacing, upper, marked)))
     return out
 
@@ -48,4 +50,4 @@ def card_box(card: dict[str, Any], frame_width: float = 1080.0) -> dict[str, flo
     width = min(MAX_WIDTH, max((w for _, w in widths), default=0.0) + 2 * (PAD_X + BORDER))
     top = float(card.get("top", 282))
     left = (frame_width - width) / 2.0
-    return {"x0": left, "y0": top, "x1": left + width, "y1": top + height}
+    return {"x0": left, "y0": top - RISE, "x1": left + width, "y1": top + height}

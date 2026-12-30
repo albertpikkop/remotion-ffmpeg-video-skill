@@ -8,6 +8,7 @@ from pathlib import Path
 ENGINE_DIR = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ENGINE_DIR))
 
+import headline_panel as hp  # noqa: E402
 from test_headline_panel import base_plan, errors_of, words  # noqa: E402
 
 TOP_BOX = [65, 300, 1015, 600]  # words high up, where a card at the top would stand
@@ -59,6 +60,36 @@ class CardsBesideWords(unittest.TestCase):
         plan = {**plan, "end_cta": {"enabled": True, "mode": "end_card", "start_s": 9.0, "title": "Test", "sub": "x", "url": "x"}}
         found = card_errors(plan)
         self.assertTrue(any("fact_cards[0]" in e and "last card" in e for e in found), found)
+
+    def test_a_card_too_short_to_read_is_refused(self):
+        found = card_errors(plan_with([card(t0=0.2, t1=1.0)]))
+        self.assertTrue(any("fact_cards[0]" in e and "too short" in e for e in found), found)
+
+    def test_a_card_outside_the_safe_area_is_refused(self):
+        plan = plan_with([card()])
+        plan["qa"]["safe_area"] = {**plan["qa"]["safe_area"], "right_px": 400}
+        found = card_errors(plan)
+        self.assertTrue(any("fact_cards[0]" in e and "safe area" in e for e in found), found)
+
+    def test_a_card_before_a_top_card_end_is_checked_in_every_mode(self):
+        plan = {**plan_with([card(t0=7.0, t1=9.5)]), "end_cta": {"enabled": True, "mode": "top_card", "start_s": 9.0}}
+        self.assertTrue(any("last card" in e for e in hp.card_errors(plan)))
+
+    def test_a_card_on_the_logo_is_refused(self):
+        plan = plan_with([card()])
+        plan["headline_panel"]["logo"] = {"box": [400, 320, 200, 100]}
+        self.assertTrue(any("logo" in e for e in hp.card_errors(plan)), hp.card_errors(plan))
+
+    def test_a_card_over_broll_with_unknown_faces_is_refused(self):
+        plan = plan_with([card()])
+        plan["shots"] = [{"t0": 0.0, "t1": 9.0, "kind": "broll_full", "clip": "b1"}, plan["shots"][1]]
+        self.assertTrue(any("nobody says where a face is" in e for e in hp.card_errors(plan)), hp.card_errors(plan))
+
+    def test_the_template_draws_cards_beside_the_panel(self):
+        tsx = (ENGINE_DIR / "template" / "src" / "Reel.tsx").read_text()
+        branch = tsx[tsx.index("if (headlinePanel?.enabled) {"):]
+        branch = branch[:branch.index("const isPipOverBroll")]
+        self.assertIn("factCards.map((c, idx) => renderFactCard(c, idx))", branch)
 
     def test_captions_beside_the_panel_are_still_refused(self):
         plan = {**plan_with([]), "captions": [{"t0": 0.2, "t1": 2.0, "text": "Hello there"}]}

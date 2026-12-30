@@ -18,6 +18,7 @@ import numpy as np
 from PIL import Image, ImageDraw, ImageFont
 
 import caption_letters
+import fact_card_box
 import end_card
 import frame_check
 import headline_panel
@@ -487,6 +488,13 @@ def evaluate_safe_area(
                 ctop = int(card.get("top", 282))
                 if ctop < top_px:
                     violations.append(f"fact_cards[{i}] top={ctop} < top_px={top_px}")
+                cb = fact_card_box.card_box(card, float(width))
+                if cb["y1"] > max_y:
+                    violations.append(f"fact_cards[{i}] bottom y1={cb['y1']:.0f} > {max_y} (bottom {bottom_px}px)")
+                if cb["x0"] < left_px:
+                    violations.append(f"fact_cards[{i}] left x0={cb['x0']:.0f} < left_px={left_px}")
+                if cb["x1"] > max_x:
+                    violations.append(f"fact_cards[{i}] right x1={cb['x1']:.0f} > {max_x} (right {right_px}px)")
 
     # Memory points bounds + optional eyes-and-mouth face clearance check
     mp = plan.get("memory_points")

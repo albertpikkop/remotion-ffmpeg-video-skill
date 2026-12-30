@@ -478,27 +478,60 @@ def _shot_frames(plan: dict[str, Any], n: int, fps: int) -> tuple[int, int]:
     return screen_place.frame_at(shots[n]["t0"], fps), screen_place.frame_at(end, fps) - 1
 
 
+def _card_faces(plan: dict[str, Any], n: int, first: int, last: int) -> list[dict[str, float]]:
+    """The faces on screen in shot n while a card stands there. Faces seen only outside the card's frames still count."""
+    seen = _faces_on_screen(plan, Stretch(None, n, first, last))
+    if seen or plan["shots"][n].get("facesSeen") is None:
+        return seen
+    a, b = _shot_frames(plan, n, int(plan.get("fps", 30)))
+    return _faces_on_screen(plan, Stretch(None, n, a, b))
+
+
+def _safe_edges(plan: dict[str, Any]) -> dict[str, float] | None:
+    sa = (plan.get("qa") or {}).get("safe_area")
+    if not (isinstance(sa, dict) and sa.get("enabled", False)):
+        return None
+    w, h = float(plan.get("width", 1080)), float(plan.get("height", 1920))
+    return {"x0": float(sa.get("left_px", 40)), "x1": w - float(sa.get("right_px", 130)), "y0": float(sa.get("top_px", 220)), "y1": h - float(sa.get("bottom_px", 380))}
+
+
+def _place_errors(i: int, box: dict[str, float], plan: dict[str, Any]) -> list[str]:
+    safe = _safe_edges(plan)
+    if not safe:
+        return []
+    out = box["x0"] < safe["x0"] - 1 or box["x1"] > safe["x1"] + 1 or box["y0"] + fact_card_box.RISE < safe["y0"] - 1 or box["y1"] > safe["y1"] + 1
+    return [f"fact_cards[{i}] sits at x {box['x0']:.0f}-{box['x1']:.0f}, y {box['y0'] + fact_card_box.RISE:.0f}-{box['y1']:.0f}, outside the safe area "
+            f"x {safe['x0']:.0f}-{safe['x1']:.0f}, y {safe['y0']:.0f}-{safe['y1']:.0f}."] if out else []
+
+
 def _one_card_errors(plan: dict[str, Any], i: int, card: dict[str, Any], boxes: list[dict[str, Any]]) -> list[str]:
     fps, pages, errors = int(plan.get("fps", 30)), plan["headline_panel"]["pages"], []
     wide = [f"{field} {w:.0f} px" for field, w in fact_card_box.line_widths(card) if w > fact_card_box.INNER]
     if wide:
         errors.append(f"fact_cards[{i}] has a line wider than the card ({', '.join(wide)}; most {fact_card_box.INNER:.0f}): shorten it or move words to another line.")
+    if float(card["t1"]) - float(card["t0"]) < fact_card_box.MIN_SECONDS - 1e-6:
+        errors.append(f"fact_cards[{i}] stands {float(card['t1']) - float(card['t0']):.2f}s, too short to read once (least {fact_card_box.MIN_SECONDS}s).")
     box, first, last = fact_card_box.card_box(card, float(plan.get("width", 1080))), screen_place.frame_at(card["t0"], fps), screen_place.frame_at(card["t1"], fps) - 1
+    errors += _place_errors(i, box, plan)
     for p, page in enumerate(pages):
-        if _during(card, page) and any(_meet(b, box, GAP) for b in boxes if b["page"] == p):
+        if screen_place.frame_at(page["t0"], fps) <= last and screen_place.frame_at(page["t1"], fps) - 1 >= first \
+                and any(_meet(b, box, GAP) for b in boxes if b["page"] == p):
             errors.append(f"fact_cards[{i}] stands on the words of headline_panel.pages[{p}]: move the card or give the page a box clear of it.")
-    for n, shot in enumerate(plan["shots"]):
+    shown = [s for s in plan["shots"] if s.get("logoInk") != "none" and s["t0"] < card["t1"] and s["t1"] > card["t0"]]
+    if shown and any(_meet(b, box, GAP) for b in fixed_boxes(plan, {"t0": card["t0"], "t1": card["t1"]})):
+        errors.append(f"fact_cards[{i}] stands on the logo or the line beside it: move the card.")
+    for n in range(len(plan["shots"])):
         a, b = _shot_frames(plan, n, fps)
         a, b = max(a, first), min(b, last)
-        if a > b or shot["kind"] == "broll_full":
+        if a > b:
             continue
         if faces_in(plan, n) is None:
-            errors.append(f"fact_cards[{i}] stands over shots[{n}] and nobody says where the face is: give headline_panel.face_box or a faceBox.")
-        elif any(_meet(box, face, 0) for face in _faces_on_screen(plan, Stretch(None, n, a, b))):
+            errors.append(f"fact_cards[{i}] stands over shots[{n}] and nobody says where a face is: give headline_panel.face_box, a faceBox, or \"{NOBODY}\".")
+        elif any(_meet(box, face, 0) for face in _card_faces(plan, n, a, b)):
             errors.append(f"fact_cards[{i}] stands on a face in shots[{n}]: move the card or let it go earlier.")
-    card_at = end_card.card_of(plan) if end_card.is_full_card(plan) else None
-    if card_at and float(card["t1"]) > float(card_at["start_s"]) + 0.02:
-        errors.append(f"fact_cards[{i}] still stands when the last card comes ({card_at['start_s']:.2f}s): let it go before.")
+    cta = plan.get("end_cta") if isinstance(plan.get("end_cta"), dict) else {}
+    if cta.get("enabled", False) and cta.get("start_s") is not None and float(card["t1"]) > float(cta["start_s"]) + 0.02:
+        errors.append(f"fact_cards[{i}] still stands when the last card comes ({float(cta['start_s']):.2f}s): let it go before.")
     return errors
 
 
