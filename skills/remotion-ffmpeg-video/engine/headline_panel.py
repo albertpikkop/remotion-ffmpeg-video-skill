@@ -530,7 +530,7 @@ def _one_card_errors(plan: dict[str, Any], i: int, card: dict[str, Any], boxes: 
         elif any(_meet(box, face, 0) for face in _card_faces(plan, n, a, b)):
             errors.append(f"fact_cards[{i}] stands on a face in shots[{n}]: move the card or let it go earlier.")
     cta = plan.get("end_cta") if isinstance(plan.get("end_cta"), dict) else {}
-    if cta.get("enabled", False) and cta.get("start_s") is not None and float(card["t1"]) > float(cta["start_s"]) + 0.02:
+    if cta.get("enabled", True) and cta.get("start_s") is not None and float(card["t1"]) > float(cta["start_s"]) + 0.02:
         errors.append(f"fact_cards[{i}] still stands when the last card comes ({float(cta['start_s']):.2f}s): let it go before.")
     return errors
 

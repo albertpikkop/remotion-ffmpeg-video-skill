@@ -33,7 +33,7 @@ def line_widths(card: dict[str, Any]) -> list[tuple[str, float]]:
     for field, font, size, _, spacing, _, upper in LINES:
         text = str(card.get(field) or "")
         if text.strip():
-            marked = (text.count("==") // 2 + sum(text.count(str(h)) for h in card.get("highlights") or [] if str(h))) if field == "headline" else 0
+            marked = (text.count("==") // 2 + sum(text.lower().count(str(h).lower()) for h in card.get("highlights") or [] if str(h))) if field == "headline" else 0
             out.append((field, _width(text.replace("==", ""), font, size, spacing, upper, marked)))
     return out
 
