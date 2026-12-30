@@ -1361,6 +1361,7 @@ export const Reel: React.FC<ReelProps> = (props) => {
     return (
       <AbsoluteFill>
         {footageIsOver ? null : <WallLayout shot={shot} panel={headlinePanel} spineFile={spineFile} fps={fps} width={width} height={height} />}
+        {footageIsOver ? null : factCards.map((c, idx) => renderFactCard(c, idx))}
         {renderEndCta(endCta)}
       </AbsoluteFill>
     );
