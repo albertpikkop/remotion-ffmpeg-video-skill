@@ -25,6 +25,7 @@ from typing import Any, Callable, NamedTuple
 import numpy as np
 
 import end_card
+import fact_card_box
 import screen_place
 import word_swap
 from word_layout import ALIGNS, EDGE, NOTE_FONT, TEXT_FONT, TRACKING, VALIGNS, Box, heights, ink_box, place_stack, place_words, text_width
@@ -468,7 +469,46 @@ def _layout_errors(plan: dict[str, Any]) -> list[str]:
         listed, said = ([b for b in boxes if b["page"] == i and (b["text"] in beside) is side] for side in (False, True))
         if any(_meet(a, b, 0) for a in listed for b in said):
             errors.append(f"headline_panel.pages[{i}]: the sentence in words_box runs into the stack.")
-    return errors + face_errors(plan)
+    return errors + face_errors(plan) + card_errors(plan)
+
+
+def _shot_frames(plan: dict[str, Any], n: int, fps: int) -> tuple[int, int]:
+    shots = plan["shots"]
+    end = shots[n + 1]["t0"] if n + 1 < len(shots) else shots[n]["t1"]
+    return screen_place.frame_at(shots[n]["t0"], fps), screen_place.frame_at(end, fps) - 1
+
+
+def _one_card_errors(plan: dict[str, Any], i: int, card: dict[str, Any], boxes: list[dict[str, Any]]) -> list[str]:
+    fps, pages, errors = int(plan.get("fps", 30)), plan["headline_panel"]["pages"], []
+    wide = [f"{field} {w:.0f} px" for field, w in fact_card_box.line_widths(card) if w > fact_card_box.INNER]
+    if wide:
+        errors.append(f"fact_cards[{i}] has a line wider than the card ({', '.join(wide)}; most {fact_card_box.INNER:.0f}): shorten it or move words to another line.")
+    box, first, last = fact_card_box.card_box(card, float(plan.get("width", 1080))), screen_place.frame_at(card["t0"], fps), screen_place.frame_at(card["t1"], fps) - 1
+    for p, page in enumerate(pages):
+        if _during(card, page) and any(_meet(b, box, GAP) for b in boxes if b["page"] == p):
+            errors.append(f"fact_cards[{i}] stands on the words of headline_panel.pages[{p}]: move the card or give the page a box clear of it.")
+    for n, shot in enumerate(plan["shots"]):
+        a, b = _shot_frames(plan, n, fps)
+        a, b = max(a, first), min(b, last)
+        if a > b or shot["kind"] == "broll_full":
+            continue
+        if faces_in(plan, n) is None:
+            errors.append(f"fact_cards[{i}] stands over shots[{n}] and nobody says where the face is: give headline_panel.face_box or a faceBox.")
+        elif any(_meet(box, face, 0) for face in _faces_on_screen(plan, Stretch(None, n, a, b))):
+            errors.append(f"fact_cards[{i}] stands on a face in shots[{n}]: move the card or let it go earlier.")
+    card_at = end_card.card_of(plan) if end_card.is_full_card(plan) else None
+    if card_at and float(card["t1"]) > float(card_at["start_s"]) + 0.02:
+        errors.append(f"fact_cards[{i}] still stands when the last card comes ({card_at['start_s']:.2f}s): let it go before.")
+    return errors
+
+
+def card_errors(plan: dict[str, Any]) -> list[str]:
+    """Fact cards beside the words: at every moment one stands it keeps off the words and the faces, and it is gone before the last card."""
+    cards = [c for c in plan.get("fact_cards") or [] if isinstance(c, dict) and _numbers([c.get("t0"), c.get("t1")], 2)]
+    if not cards:
+        return []
+    boxes = text_boxes(plan)
+    return [e for i, card in enumerate(cards) for e in _one_card_errors(plan, i, card, boxes)]
 
 
 def validate_panel(plan: dict[str, Any], total_s: float) -> list[str]:
@@ -486,8 +526,8 @@ def validate_panel(plan: dict[str, Any], total_s: float) -> list[str]:
     for other in ("memory_points", "brand_logo"):
         if isinstance(plan.get(other), dict) and plan[other].get("enabled", False):
             errors.append(f"headline_panel and {other} would sit on top of each other: switch {other} off.")
-    if plan.get("captions") or plan.get("fact_cards"):
-        errors.append("headline_panel already shows his words: leave captions and fact_cards empty.")
+    if plan.get("captions"):
+        errors.append("headline_panel already shows his words: leave captions empty.")
     shots = plan.get("shots") if isinstance(plan.get("shots"), list) else []
     if not shots or not all(isinstance(s, dict) and _numbers([s.get("t0"), s.get("t1")], 2) for s in shots):
         return [*errors, "headline_panel needs shots, each with t0 and t1: without them nobody knows what stands under the words."]
